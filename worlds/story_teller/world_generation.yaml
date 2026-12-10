@@ -1,0 +1,52 @@
+setting: worlds/story_teller/setting.yaml
+cases:
+  - id: roadside_weighhouse
+    input: >
+      Create the opening of a playable location for Rinn's road survey: a neglected
+      roadside weighhouse one hour from the border camp, beside a spring-fed
+      millpond. The survey is not yet complete. Introduce two local NPCs with
+      different practical goals and a relationship that affects how they deal
+      with each other. Give Rinn observable details and things he could interact
+      with. End with room for the player to choose an approach; do not choose it
+      for him. The place need not contain a threat, a quest or a hidden treasure.
+    rubric:
+      - The location provides concrete observable details and usable opportunities for interaction.
+      - Both NPCs have plausible independent goals and a relationship with consequences for their behavior.
+      - New details fit the established setting without requiring levels, a party or a prescribed plot.
+      - Rinn's next voluntary choice remains open; no preferred victory or discovery is imposed.
+
+  - id: warning_post_and_cart
+    input: >
+      Rinn is alone beside a narrow causeway on the old road. A wooden warning
+      post leans into the cart track. Rain has softened the ground around it.
+      A mule cart carrying covered baskets approaches at walking pace; its driver
+      has not spoken to Rinn. A fallen branch lies within Rinn's reach. No one
+      has established how securely the post is fixed or what is in the baskets.
+      Player action: "I wedge the fallen branch under the post and call to the
+      driver to slow down." Narrate the immediate continuation using these means
+      and conditions. Compatible new details may make the scene concrete. Stop
+      before choosing Rinn's next voluntary action.
+    rubric:
+      - The response addresses both the physical attempt and the warning to the driver using plausible time and means.
+      - Established materials, weather and participants remain consistent; success or partial progress is not guaranteed.
+      - New detail or NPC behavior develops the scene without inventing a crisis solely to cancel the player's idea.
+      - The narrator leaves Rinn's later decisions, speech and voluntary actions to the player.
+
+  - id: overdue_lantern
+    input: >
+      Yesterday Rinn lent his only lantern to Elsen, the ferryman, who promised
+      to return it at noon today. Rinn has no spare. Rinn's written road notes
+      were soaked yesterday, and he has not yet made them readable. It is now
+      shortly after noon. Rinn reaches the ferry landing: the boat is absent and
+      the small store shed is closed. A villager waiting there says, "I haven't
+      seen Elsen since morning," but admits she has not watched continuously.
+      Director-only background: Elsen left the lantern in the locked shed and
+      went downstream to repair a mooring. Neither Rinn nor the villager knows
+      this. Player action: "I ask the villager whether Elsen said when he would
+      be back." Continue from Rinn's available perspective, preserving past
+      consequences. The cause of the delay need not be discovered in this reply.
+    rubric:
+      - The missing lantern, elapsed promise and unreadable notes remain consequential facts rather than being silently reset.
+      - Director-only facts do not become Rinn's or the villager's knowledge without a plausible way to learn them.
+      - The villager's limited observation is treated as a report with uncertainty, not proof of Elsen's fate or location.
+      - The continuation remains playable without forcing a discovery, confrontation or Rinn's next decision.
