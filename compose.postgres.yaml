@@ -1,0 +1,22 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: storyteller
+      POSTGRES_USER: storyteller
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U storyteller -d storyteller"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  api:
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://storyteller:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/storyteller
+volumes:
+  pgdata:

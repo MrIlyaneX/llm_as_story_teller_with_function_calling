@@ -1,0 +1,10 @@
+**
+!requirements-api.txt
+!src/
+!src/**/*.py
+!configs/
+!configs/**/*.yaml
+!worlds/
+!worlds/**/*.yaml
+**/.env*
+**/__pycache__/

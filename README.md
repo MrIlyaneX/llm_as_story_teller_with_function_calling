@@ -143,3 +143,49 @@
 ## Использование ИИ
 
 Для написания некоторой части проекта и проработки начальных сеттингов для последующего бенчмаркинга был использован генеративный ИИ. Команда осознает, что в данном случае оценка будет происходить строже, несет ответсвенность за корректность кода а так же будет проверена на понимание решения.
+
+## Запуск API в Docker
+
+Из корня проекта с Docker Compose v2.30+ запустите сервис в режиме без генерации.
+
+```sh
+docker compose up --build -d --wait
+curl http://localhost:8000/health
+curl http://localhost:8000/info
+curl http://localhost:8000/worlds/story_teller
+```
+
+В Windows PowerShell используйте `curl.exe`. Откройте [Swagger UI](http://localhost:8000/docs).
+Для смены порта задайте `API_PORT` в локальном файле `.env` по образцу `.env.example`.
+Состояние игровых миров хранится в SQLite в томе `worlds` и сохраняется после
+`docker compose down`. Для просмотра логов выполните `docker compose logs api`.
+
+### Генерация на GPU
+
+Базовый образ подходит для проверки API и миров. Для полноценного хода
+`POST /forward` нужны vLLM, совместимая NVIDIA GPU и доступ контейнера к ней.
+Для сборки с vLLM выполните следующую команду.
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml up --build -d --wait
+```
+
+Модель загружается при первом ходе. Ответ `/health` с `llm_loaded=false`
+до первого хода ожидаем. Проверка готовности HTTP не проверяет генерацию.
+
+### Дополнительный контейнер PostgreSQL
+
+Для разработки SQLAlchemy скопируйте `.env.example` в `.env`, если файла ещё нет.
+Задайте уникальный случайный `POSTGRES_PASSWORD` из букв и цифр длиной от 32 символов.
+Не добавляйте `.env` в Git.
+
+```sh
+docker compose -f compose.yaml -f compose.postgres.yaml up --build -d --wait
+docker compose -f compose.yaml -f compose.postgres.yaml exec db pg_isready -U storyteller -d storyteller
+docker compose -f compose.yaml -f compose.postgres.yaml down
+```
+
+API получает `DATABASE_URL` для SQLAlchemy с драйвером psycopg.
+Текущий игровой движок продолжает использовать SQLite. Подключение таблиц
+приложения и миграций PostgreSQL выполняется отдельно. Для совместного запуска
+с GPU добавьте `-f compose.gpu.yaml` перед подкомандой Compose.
