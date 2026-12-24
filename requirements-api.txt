@@ -1,0 +1,8 @@
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2.10,<3
+PyYAML>=6,<7
+omegaconf>=2.3,<3
+jsonschema>=4,<5
+SQLAlchemy>=2,<3
+psycopg[binary]>=3.2,<4

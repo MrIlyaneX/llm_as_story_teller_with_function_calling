@@ -130,10 +130,16 @@ def world_reset(world_id: str) -> WorldState:
     responses={
         400: {"description": "Некорректный запрос (неизвестная сцена/актёр и т.п.)"},
         404: {"description": "Неизвестный world_id"},
+        503: {"description": "Inference disabled"},
         422: {"description": "Ошибка валидации тела запроса"},
     },
 )
 def forward(req: ForwardRequest) -> ForwardResponse:
+    if os.getenv("ENABLE_INFERENCE", "1") == "0":
+        raise HTTPException(
+            status_code=503,
+            detail="Inference disabled. Start the API with compose.gpu.yaml.",
+        )
     try:
         return run_forward(req)
     except KeyError as error:

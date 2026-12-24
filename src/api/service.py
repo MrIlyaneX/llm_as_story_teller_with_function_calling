@@ -51,15 +51,15 @@ def get_config() -> dict:
 
 
 def _engine_settings(cfg: dict) -> dict:
-    """vLLM LLM(...) получает kwargs движка.
-
-    В runner.py видно, что cfg["model"]["engine"] используется отдельно
-    (max_model_len), а load_llm(...) у вас в других скриптах принимает
-    именно его. Если у вас load_llm вызывается иначе — поправьте только тут.
-    """
+    """Pass the selected model to vLLM without mutating the shared config."""
     model = cfg["model"]
     engine = model.get("engine")
-    return engine if isinstance(engine, dict) else model
+    if not isinstance(engine, dict):
+        return model
+    settings = engine.copy()
+    if "model" not in settings:
+        settings["model"] = model["id"]
+    return settings
 
 
 def get_llm() -> object:
