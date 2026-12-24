@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from .db.session import DbSession
 from .schemas import (
     ForwardRequest,
     ForwardResponse,
@@ -27,11 +30,9 @@ from .security import (
 )
 from .service import (
     get_config,
-    get_world_definition,
     list_world_definitions,
     llm_loaded,
     model_info,
-    reset_world,
     run_forward,
     world_state,
 )
@@ -39,12 +40,14 @@ from .service import (
 SERVICE_VERSION = os.getenv("SERVICE_VERSION", "0.1.0")
 SERVICE_NAME = "LLM Game Master API"
 
+
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Проверяем секреты при старте контейнера/процесса,
-    # но не при импорте (иначе упадёт docker build smoke-тест).
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # При сборке образа Docker модуль импортируется без секретов.
+    # Поэтому проверяем их наличие при запуске приложения.
     validate_auth_config()
     yield
+
 
 app = FastAPI(
     title=SERVICE_NAME,
@@ -136,9 +139,9 @@ def worlds() -> list[WorldDefinition]:
 # {world_id:path} нужен, чтобы id вида "story_teller/inspect_warehouse_wall"
 # (пак + кейс из scenarios.yaml) матчились роутером.
 @app.get("/worlds/{world_id:path}", response_model=WorldState, tags=["worlds"])
-def world(world_id: str) -> WorldState:
+def world(world_id: str, db: DbSession) -> WorldState:
     try:
-        return world_state(world_id)
+        return world_state(world_id, db)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
@@ -154,12 +157,11 @@ def world(world_id: str) -> WorldState:
 )
 def world_reset(
     world_id: str,
+    db: DbSession,
     _user: str = Depends(get_current_user),
 ) -> WorldState:
     try:
-        get_world_definition(world_id)
-        reset_world(world_id)
-        return world_state(world_id)
+        return world_state(world_id, db, reset=True)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
@@ -178,14 +180,14 @@ def world_reset(
         422: {"description": "Ошибка валидации тела запроса"},
     },
 )
-def forward(req: ForwardRequest) -> ForwardResponse:
+def forward(req: ForwardRequest, db: DbSession) -> ForwardResponse:
     if os.getenv("ENABLE_INFERENCE", "1") == "0":
         raise HTTPException(
             status_code=503,
             detail="Inference disabled. Start the API with compose.gpu.yaml.",
         )
     try:
-        return run_forward(req)
+        return run_forward(req, db)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:

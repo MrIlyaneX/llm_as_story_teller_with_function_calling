@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import sqlite3
 import threading
 import time
 from functools import lru_cache
@@ -13,9 +11,11 @@ from typing import Any
 from uuid import uuid4
 
 import yaml
+from sqlalchemy.orm import Session
 
 from src.config import ROOT, load_config
 
+from .db import repository
 from .schemas import (
     CommittedEvent,
     ForwardRequest,
@@ -29,11 +29,9 @@ from .schemas import (
 
 DEFAULT_CONFIG_PATH = Path(os.getenv("CONFIG_PATH", str(ROOT / "configs/project.yaml")))
 DEFAULT_WORLDS_DIR = Path(os.getenv("WORLDS_DIR", str(ROOT / "worlds")))
-DEFAULT_DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data" / "worlds")))
 
 _llm_lock = threading.Lock()
 _generation_lock = threading.Lock()
-_world_init_lock = threading.Lock()
 _llm_cache: dict[str, object] = {}
 
 
@@ -51,7 +49,7 @@ def get_config() -> dict:
 
 
 def _engine_settings(cfg: dict) -> dict:
-    """Pass the selected model to vLLM without mutating the shared config."""
+    """Готовит параметры запуска vLLM, сохраняя исходные настройки модели."""
     model = cfg["model"]
     engine = model.get("engine")
     if not isinstance(engine, dict):
@@ -89,13 +87,6 @@ def _pack_dirs() -> list[Path]:
     if not root.is_dir():
         return []
     return sorted(p for p in root.iterdir() if p.is_dir())
-
-
-def _db_path_for(world_id: str) -> Path:
-    safe = world_id.replace("/", "__").replace("\\", "__")
-    if not safe or safe.startswith(".") or ".." in safe:
-        raise ValueError(f"Invalid world_id: {world_id!r}")
-    return DEFAULT_DATA_DIR / f"{safe}.db"
 
 
 def list_world_definitions() -> list[WorldDefinition]:
@@ -144,7 +135,7 @@ def get_world_definition(world_id: str) -> WorldDefinition:
     raise KeyError(f"Unknown world_id: {world_id}")
 
 
-def _initial_entities_for(world_id: str) -> list[dict]:
+def _initial_entities_for(world_id: str) -> list[dict[str, Any]]:
     definition = get_world_definition(world_id)
     if definition.source == "setting":
         path = DEFAULT_WORLDS_DIR / definition.pack / "setting.yaml"
@@ -158,13 +149,15 @@ def _initial_entities_for(world_id: str) -> list[dict]:
 
 
 def _world_defaults(world_id: str) -> tuple[str | None, str | None]:
-    """(world_rules, setting) из setting.yaml, если они там есть."""
+    """Возвращает правила и описание мира (world_rules, setting), если они заданы в файле setting.yaml."""
     definition = get_world_definition(world_id)
     if definition.source != "setting":
         return None, None
     data = _read_yaml(DEFAULT_WORLDS_DIR / definition.pack / "setting.yaml")
     rules = data.get("rules")
-    world_rules = "\n".join(f"- {r}" for r in rules) if isinstance(rules, list) else None
+    world_rules = (
+        "\n".join(f"- {r}" for r in rules) if isinstance(rules, list) else None
+    )
     parts: list[str] = []
     if data.get("premise"):
         parts.append(str(data["premise"]).strip())
@@ -174,65 +167,40 @@ def _world_defaults(world_id: str) -> tuple[str | None, str | None]:
     return world_rules, setting
 
 
-def ensure_world_initialized(world_id: str) -> Path:
-    """Создать SQLite-файл мира из YAML, если его ещё нет."""
+def ensure_world_initialized(
+    world_id: str, db: Session, *, reset: bool = False
+) -> Path:
     get_world_definition(world_id)
-    db_path = _db_path_for(world_id)
-    if db_path.exists():
-        return db_path
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with _world_init_lock:
-        if db_path.exists():
-            return db_path
-        entities = _initial_entities_for(world_id)
-        from src.engine.store import init_world
-
-        init_world(db_path, entities)
-    return db_path
+    return repository.ensure_world(db, world_id, _initial_entities_for, reset=reset)
 
 
-def reset_world(world_id: str) -> Path:
-    db_path = _db_path_for(world_id)
-    with _world_init_lock:
-        if db_path.exists():
-            db_path.unlink()
-    return ensure_world_initialized(world_id)
-
-
-def world_state(world_id: str) -> WorldState:
-    db_path = ensure_world_initialized(world_id)
-    with sqlite3.connect(db_path) as db:
-        current = db.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
-        entities: list[WorldEntitySummary] = []
-        for eid, description, state_json in db.execute(
-            "SELECT id, description, state FROM entities ORDER BY id"
-        ):
-            state = json.loads(state_json)
-            entities.append(WorldEntitySummary(
-                id=eid, kind=state.get("kind"), description=description,
-            ))
-        events = [
-            {"id": row[0], "scene_id": row[1], "text": row[2]}
-            for row in db.execute("SELECT id, scene_id, text FROM events ORDER BY id")
-        ]
+def world_state(world_id: str, db: Session, *, reset: bool = False) -> WorldState:
+    ensure_world_initialized(world_id, db, reset=reset)
+    current, entities, events = repository.read_world_state(db)
     return WorldState(
-        world_id=world_id, world_version=current, entities=entities, events=events,
+        world_id=world_id,
+        world_version=current,
+        entities=[
+            WorldEntitySummary(id=eid, kind=kind, description=description)
+            for eid, kind, description in entities
+        ],
+        events=[
+            {"id": eid, "scene_id": scene, "text": text}
+            for eid, scene, text in events
+        ],
     )
 
 
-def _check_scene_and_actor(db_path: Path, scene_id: str, actor_id: str) -> None:
-    with sqlite3.connect(db_path) as db:
-        scene = db.execute("SELECT state FROM entities WHERE id = ?", (scene_id,)).fetchone()
-        if not scene:
-            raise ValueError(f"scene_id not found in world: {scene_id}")
-        if json.loads(scene[0]).get("kind") not in ("scene", "region"):
-            raise ValueError(f"scene_id is not a scene/region: {scene_id}")
-
-        actor = db.execute("SELECT state FROM entities WHERE id = ?", (actor_id,)).fetchone()
-        if not actor:
-            raise ValueError(f"actor_id not found in world: {actor_id}")
-        if json.loads(actor[0]).get("kind") not in ("character", "actor", "npc", "player"):
-            raise ValueError(f"actor_id is not a character/actor: {actor_id}")
+def _check_scene_and_actor(db: Session, scene_id: str, actor_id: str) -> None:
+    kinds = repository.entity_kinds(db, scene_id, actor_id)
+    if scene_id not in kinds:
+        raise ValueError(f"scene_id not found in world: {scene_id}")
+    if kinds[scene_id] not in ("scene", "region"):
+        raise ValueError(f"scene_id is not a scene/region: {scene_id}")
+    if actor_id not in kinds:
+        raise ValueError(f"actor_id not found in world: {actor_id}")
+    if kinds[actor_id] not in ("character", "actor", "npc", "player"):
+        raise ValueError(f"actor_id is not a character/actor: {actor_id}")
 
 
 def _check_world_exists(world_id: str) -> None:
@@ -259,12 +227,12 @@ def model_info(cfg: dict) -> ModelInfo:
 
 
 
-def run_forward(req: ForwardRequest) -> ForwardResponse:
+def run_forward(req: ForwardRequest, db: Session) -> ForwardResponse:
     cfg = get_config()
     llm = get_llm()
 
-    world_path = ensure_world_initialized(req.world_id)
-    _check_scene_and_actor(world_path, req.scene_id, req.actor_id)
+    world_path = ensure_world_initialized(req.world_id, db)
+    _check_scene_and_actor(db, req.scene_id, req.actor_id)
 
     default_rules, default_setting = _world_defaults(req.world_id)
     world_rules = req.world_rules if req.world_rules is not None else default_rules
