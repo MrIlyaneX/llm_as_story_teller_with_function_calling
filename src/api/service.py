@@ -23,7 +23,7 @@ from .db import history, repository
 from .db.models import PredictionHistory
 from .exceptions import InvalidTurn, InvalidWorldData, WorldNotFound
 from .schemas import (
-    ForwardError,
+    ErrorResponse,
     ForwardRequest,
     ForwardResponse,
     HistoryDeleted,
@@ -266,7 +266,7 @@ def run_forward(req: ForwardRequest, db: Session) -> ForwardResponse:
 def record_prediction(
     db: Session,
     req: ForwardRequest,
-    response: ForwardResponse | ForwardError | None,
+    response: ForwardResponse | ErrorResponse | None,
     status_code: int,
     response_time_ms: float,
 ) -> None:

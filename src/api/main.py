@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from .db.session import DbSession, HistorySession, create_history_engine
 from .exceptions import ApiError, InferenceDisabled, Unauthorized
 from .schemas import (
-    ForwardError,
+    ErrorResponse,
     ForwardRequest,
     ForwardResponse,
     HealthResponse,
@@ -51,6 +51,18 @@ from .service import (
 SERVICE_VERSION = os.getenv("SERVICE_VERSION", "0.1.0")
 SERVICE_NAME = "LLM Game Master API"
 
+JWT_REQUIRED = {
+    "model": ErrorResponse,
+    "description": "Требуется действительный JWT.",
+    "headers": {
+        "WWW-Authenticate": {"schema": {"type": "string"}, "example": "Bearer"},
+    },
+}
+WORLD_NOT_FOUND = {
+    "model": ErrorResponse,
+    "description": "Мир или сценарий не найден.",
+}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -74,6 +86,17 @@ app = FastAPI(
         "Основной сценарий — POST /forward."
     ),
     lifespan=lifespan,
+    responses={
+        500: {
+            "description": "Внутренняя ошибка сервиса.",
+            "content": {
+                "text/plain": {
+                    "schema": {"type": "string"},
+                    "example": "Internal Server Error",
+                },
+            },
+        },
+    },
 )
 
 app.add_middleware(
@@ -88,7 +111,7 @@ app.add_middleware(
 async def handle_api_error(_request: Request, error: ApiError) -> JSONResponse:
     return JSONResponse(
         status_code=error.status_code,
-        content={"detail": str(error)},
+        content=ErrorResponse(detail=str(error)).model_dump(),
         headers=error.headers,
     )
 
@@ -144,7 +167,7 @@ def models() -> list[ModelInfo]:
     response_model=TokenResponse,
     tags=["auth"],
     summary="Получить JWT по логину и паролю",
-    responses={401: {"description": "Неверные учётные данные"}},
+    responses={401: {**JWT_REQUIRED, "description": "Неверное имя или пароль."}},
 )
 def login(req: TokenRequest) -> TokenResponse:
     if not authenticate_user(req.username, req.password):
@@ -161,7 +184,12 @@ def worlds() -> list[WorldDefinition]:
 
 
 # Идентификатор сценария может содержать косую черту.
-@app.get("/worlds/{world_id:path}", response_model=WorldState, tags=["worlds"])
+@app.get(
+    "/worlds/{world_id:path}",
+    response_model=WorldState,
+    tags=["worlds"],
+    responses={404: WORLD_NOT_FOUND},
+)
 def world(world_id: str, db: DbSession) -> WorldState:
     return world_state(world_id, db)
 
@@ -171,7 +199,7 @@ def world(world_id: str, db: DbSession) -> WorldState:
     response_model=WorldState,
     tags=["worlds"],
     summary="Пересоздать SQLite-мир из YAML (удаляет все события)",
-    responses={401: {"description": "Требуется действительный JWT"}},
+    responses={401: JWT_REQUIRED, 404: WORLD_NOT_FOUND},
 )
 def world_reset(
     world_id: str,
@@ -187,11 +215,12 @@ def world_reset(
     tags=["game"],
     summary="Один ход LLM-мастера",
     responses={
-        400: {"description": "Некорректный запрос (неизвестная сцена/актёр и т.п.)"},
-        404: {"description": "Неизвестный world_id"},
-        500: {"description": "Внутренняя ошибка сервиса"},
-        503: {"description": "Генерация отключена"},
-        422: {"description": "Ошибка валидации тела запроса"},
+        400: {
+            "model": ErrorResponse,
+            "description": "Сцена или персонаж не подходят для этого хода.",
+        },
+        404: WORLD_NOT_FOUND,
+        503: {"model": ErrorResponse, "description": "Генерация отключена."},
     },
 )
 def forward(
@@ -199,7 +228,7 @@ def forward(
 ) -> ForwardResponse:
     started = time.perf_counter()
     status_code = 500
-    response: ForwardResponse | ForwardError | None = None
+    response: ForwardResponse | ErrorResponse | None = None
     try:
         if os.getenv("ENABLE_INFERENCE", "1") == "0":
             raise InferenceDisabled()
@@ -208,7 +237,7 @@ def forward(
         return response
     except ApiError as error:
         status_code = error.status_code
-        response = ForwardError(detail=str(error))
+        response = ErrorResponse(detail=str(error))
         raise
     finally:
         elapsed_ms = (time.perf_counter() - started) * 1000
@@ -235,7 +264,7 @@ def stats(db: HistorySession) -> StatsResponse:
     response_model=list[HistoryItem],
     tags=["history"],
     summary="Получить историю запросов к модели, начиная с последних",
-    responses={401: {"description": "Требуется действительный JWT"}},
+    responses={401: JWT_REQUIRED},
 )
 def get_history(
     db: HistorySession,
@@ -253,7 +282,7 @@ def get_history(
     tags=["history"],
     summary="Очистить историю запросов и статистику для всех миров",
     description="Состояние игровых миров и их журналы событий сохраняются.",
-    responses={401: {"description": "Требуется действительный JWT"}},
+    responses={401: JWT_REQUIRED},
 )
 def delete_history(
     db: HistorySession, _user: str = Depends(get_current_user)

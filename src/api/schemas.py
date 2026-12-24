@@ -113,8 +113,8 @@ class ForwardResponse(BaseModel):
     world_id: str
 
 
-class ForwardError(BaseModel):
-    detail: str
+class ErrorResponse(BaseModel):
+    detail: str = Field(description="Причина ошибки.")
 
 
 class HistoryItem(BaseModel):
@@ -124,7 +124,7 @@ class HistoryItem(BaseModel):
     created_at: datetime = Field(description="Время записи в UTC.")
     model_id: str | None
     request: ForwardRequest
-    response: ForwardResponse | ForwardError | None
+    response: ForwardResponse | ErrorResponse | None
     status_code: int
     response_time_ms: float
 
