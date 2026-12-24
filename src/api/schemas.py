@@ -110,3 +110,15 @@ class ForwardResponse(BaseModel):
     trace: list[JsonValue] | None = None
     latency_ms: float
     world_id: str
+
+class TokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
