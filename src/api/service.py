@@ -21,8 +21,8 @@ from src.config import ROOT, load_config
 
 from .db import history, repository
 from .db.models import PredictionHistory
+from .exceptions import InvalidTurn, InvalidWorldData, WorldNotFound
 from .schemas import (
-    CommittedEvent,
     ForwardError,
     ForwardRequest,
     ForwardResponse,
@@ -31,7 +31,6 @@ from .schemas import (
     ModelInfo,
     ResponseTimeStats,
     StatsResponse,
-    TechnicalCounters,
     WorldDefinition,
     WorldEntitySummary,
     WorldState,
@@ -44,25 +43,17 @@ logger = logging.getLogger(__name__)
 
 _llm_lock = threading.Lock()
 _generation_lock = threading.Lock()
-_llm_cache: dict[str, object] = {}
+_llm: object | None = None
 
 
-def get_config_path() -> Path:
-    return DEFAULT_CONFIG_PATH
+@lru_cache(maxsize=1)
+def get_config() -> dict[str, Any]:
+    return load_config(DEFAULT_CONFIG_PATH)
 
 
-@lru_cache(maxsize=4)
-def _load_config_cached(path_str: str) -> dict:
-    return load_config(path_str)
-
-
-def get_config() -> dict:
-    return _load_config_cached(str(get_config_path()))
-
-
-def _engine_settings(cfg: dict) -> dict:
+def _engine_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     """Готовит параметры запуска vLLM, сохраняя исходные настройки модели."""
-    model = cfg["model"]
+    model: dict[str, Any] = cfg["model"]
     engine = model.get("engine")
     if not isinstance(engine, dict):
         return model
@@ -73,24 +64,27 @@ def _engine_settings(cfg: dict) -> dict:
 
 
 def get_llm() -> object:
-    path = str(get_config_path())
+    global _llm
     with _llm_lock:
-        if path not in _llm_cache:
+        if _llm is None:
             from src.inference import load_llm
 
-            _llm_cache[path] = load_llm(_engine_settings(get_config()))
-        return _llm_cache[path]
+            _llm = load_llm(_engine_settings(get_config()))
+        return _llm
 
 
 def llm_loaded() -> bool:
-    return str(get_config_path()) in _llm_cache
+    return _llm is not None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh)
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh)
+    except yaml.YAMLError as error:
+        raise InvalidWorldData(f"Invalid YAML: {path}") from error
     if not isinstance(data, dict):
-        raise ValueError(f"YAML root must be a mapping: {path}")
+        raise InvalidWorldData(f"YAML root must be a mapping: {path}")
     return data
 
 
@@ -140,32 +134,32 @@ def list_world_definitions() -> list[WorldDefinition]:
     return definitions
 
 
-def get_world_definition(world_id: str) -> WorldDefinition:
-    for definition in list_world_definitions():
-        if definition.world_id == world_id:
-            return definition
-    raise KeyError(f"Unknown world_id: {world_id}")
+def _load_world(world_id: str) -> dict[str, Any]:
+    """Читает описание одного мира или сценария из соответствующего файла."""
+    pack, separator, case_id = world_id.partition("/")
+    filename = "scenarios.yaml" if separator else "setting.yaml"
+    for directory in _pack_dirs():
+        if directory.name != pack:
+            continue
+        path = directory / filename
+        if not path.is_file():
+            break
+        data = _read_yaml(path)
+        if not separator:
+            return data
+        cases: list[dict[str, Any]] = data.get("cases") or []
+        for case in cases:
+            if case.get("id") and str(case["id"]) == case_id:
+                return case
+    raise WorldNotFound(f"Unknown world_id: {world_id}")
 
 
-def _initial_entities_for(world_id: str) -> list[dict[str, Any]]:
-    definition = get_world_definition(world_id)
-    if definition.source == "setting":
-        path = DEFAULT_WORLDS_DIR / definition.pack / "setting.yaml"
-        return list(_read_yaml(path).get("initial_entities", []) or [])
-    case_id = world_id.split("/", 1)[1]
-    path = DEFAULT_WORLDS_DIR / definition.pack / "scenarios.yaml"
-    for case in _read_yaml(path).get("cases", []) or []:
-        if case.get("id") == case_id:
-            return list(case.get("initial_entities", []) or [])
-    raise KeyError(f"Scenario case not found: {world_id}")
-
-
-def _world_defaults(world_id: str) -> tuple[str | None, str | None]:
-    """Возвращает правила и описание мира, если они заданы в файле setting.yaml."""
-    definition = get_world_definition(world_id)
-    if definition.source != "setting":
+def _world_defaults(
+    world_id: str, data: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    """Сценарии не наследуют правила и описание основного мира."""
+    if "/" in world_id:
         return None, None
-    data = _read_yaml(DEFAULT_WORLDS_DIR / definition.pack / "setting.yaml")
     rules = data.get("rules")
     world_rules = (
         "\n".join(f"- {r}" for r in rules) if isinstance(rules, list) else None
@@ -179,15 +173,17 @@ def _world_defaults(world_id: str) -> tuple[str | None, str | None]:
     return world_rules, setting
 
 
-def ensure_world_initialized(
+def _open_world(
     world_id: str, db: Session, *, reset: bool = False
-) -> Path:
-    get_world_definition(world_id)
-    return repository.ensure_world(db, world_id, _initial_entities_for, reset=reset)
+) -> tuple[Path, dict[str, Any]]:
+    data = _load_world(world_id)
+    entities = data.get("initial_entities") or []
+    path = repository.ensure_world(db, world_id, entities, reset=reset)
+    return path, data
 
 
 def world_state(world_id: str, db: Session, *, reset: bool = False) -> WorldState:
-    ensure_world_initialized(world_id, db, reset=reset)
+    _open_world(world_id, db, reset=reset)
     current, entities, events = repository.read_world_state(db)
     return WorldState(
         world_id=world_id,
@@ -206,25 +202,16 @@ def world_state(world_id: str, db: Session, *, reset: bool = False) -> WorldStat
 def _check_scene_and_actor(db: Session, scene_id: str, actor_id: str) -> None:
     kinds = repository.entity_kinds(db, scene_id, actor_id)
     if scene_id not in kinds:
-        raise ValueError(f"scene_id not found in world: {scene_id}")
+        raise InvalidTurn(f"scene_id not found in world: {scene_id}")
     if kinds[scene_id] not in ("scene", "region"):
-        raise ValueError(f"scene_id is not a scene/region: {scene_id}")
+        raise InvalidTurn(f"scene_id is not a scene/region: {scene_id}")
     if actor_id not in kinds:
-        raise ValueError(f"actor_id not found in world: {actor_id}")
+        raise InvalidTurn(f"actor_id not found in world: {actor_id}")
     if kinds[actor_id] not in ("character", "actor", "npc", "player"):
-        raise ValueError(f"actor_id is not a character/actor: {actor_id}")
+        raise InvalidTurn(f"actor_id is not a character/actor: {actor_id}")
 
 
-def _check_world_exists(world_id: str) -> None:
-    get_world_definition(world_id)
-
-
-def list_world_definitions_cached() -> list[WorldDefinition]:
-    return list_world_definitions()
-
-
-
-def model_info(cfg: dict) -> ModelInfo:
+def model_info(cfg: dict[str, Any]) -> ModelInfo:
     model = cfg["model"]
     engine = model.get("engine", {})
     base_model = engine.get("model") or model.get("id")
@@ -239,31 +226,25 @@ def model_info(cfg: dict) -> ModelInfo:
     )
 
 
-
 def run_forward(req: ForwardRequest, db: Session) -> ForwardResponse:
-    cfg = get_config()
-    llm = get_llm()
-
-    world_path = ensure_world_initialized(req.world_id, db)
+    world_path, data = _open_world(req.world_id, db)
     _check_scene_and_actor(db, req.scene_id, req.actor_id)
 
-    default_rules, default_setting = _world_defaults(req.world_id)
+    default_rules, default_setting = _world_defaults(req.world_id, data)
     world_rules = req.world_rules if req.world_rules is not None else default_rules
     setting = req.setting if req.setting is not None else default_setting
 
-    turn: dict = {
-        "mode": req.mode,
-        "scene_id": req.scene_id,
-        "actor_id": req.actor_id,
-        "player_action": req.player_action,
-        "event_trigger": req.event_trigger,
-    }
+    turn = req.model_dump(
+        include={"mode", "scene_id", "actor_id", "player_action", "event_trigger"}
+    )
     if world_rules:
         turn["world_rules"] = world_rules
     if setting:
         turn["setting"] = setting
 
     turn_id = req.turn_id or uuid4().hex
+    cfg = get_config()
+    llm = get_llm()
 
     t0 = time.perf_counter()
     with _generation_lock:
@@ -272,23 +253,13 @@ def run_forward(req: ForwardRequest, db: Session) -> ForwardResponse:
         result = run_turn(llm, cfg, world_path, turn, turn_id)
     latency_ms = (time.perf_counter() - t0) * 1000
 
-    return ForwardResponse(
-        turn_id=result["turn_id"],
-        mode=result["mode"],
-        stop_reason=result["stop_reason"],
-        narration=result["narration"],
-        rounds=result["rounds"],
-        technical=TechnicalCounters(**result["technical"]),
-        committed_events=[
-            CommittedEvent.model_validate(event)
-            for event in result["committed_events"]
-        ],
-        initial_context=result["initial_context"],
-        actor_context_before=result["actor_context_before"],
-        narration_context=result.get("narration_context"),
-        trace=result["trace"] if req.include_trace else None,
-        latency_ms=latency_ms,
-        world_id=req.world_id,
+    return ForwardResponse.model_validate(
+        {
+            **result,
+            "trace": result["trace"] if req.include_trace else None,
+            "latency_ms": latency_ms,
+            "world_id": req.world_id,
+        }
     )
 
 

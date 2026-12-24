@@ -7,11 +7,12 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
+from fastapi.responses import JSONResponse
 
 from .db.session import DbSession, HistorySession, create_history_engine
+from .exceptions import ApiError, InferenceDisabled, Unauthorized
 from .schemas import (
     ForwardError,
     ForwardRequest,
@@ -83,6 +84,15 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(ApiError)
+async def handle_api_error(_request: Request, error: ApiError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content={"detail": str(error)},
+        headers=error.headers,
+    )
+
+
 @app.get("/health", response_model=HealthResponse, tags=["system"])
 def health() -> HealthResponse:
     return HealthResponse(
@@ -138,11 +148,7 @@ def models() -> list[ModelInfo]:
 )
 def login(req: TokenRequest) -> TokenResponse:
     if not authenticate_user(req.username, req.password):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise Unauthorized("Invalid username or password")
     return TokenResponse(
         access_token=create_access_token(req.username),
         expires_in=JWT_EXPIRE_MINUTES * 60,
@@ -154,16 +160,10 @@ def worlds() -> list[WorldDefinition]:
     return list_world_definitions()
 
 
-# {world_id:path} нужен, чтобы id вида "story_teller/inspect_warehouse_wall"
-# (пак + кейс из scenarios.yaml) матчились роутером.
+# Идентификатор сценария может содержать косую черту.
 @app.get("/worlds/{world_id:path}", response_model=WorldState, tags=["worlds"])
 def world(world_id: str, db: DbSession) -> WorldState:
-    try:
-        return world_state(world_id, db)
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    return world_state(world_id, db)
 
 
 @app.post(
@@ -178,12 +178,7 @@ def world_reset(
     db: DbSession,
     _user: str = Depends(get_current_user),
 ) -> WorldState:
-    try:
-        return world_state(world_id, db, reset=True)
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    return world_state(world_id, db, reset=True)
 
 
 @app.post(
@@ -194,7 +189,8 @@ def world_reset(
     responses={
         400: {"description": "Некорректный запрос (неизвестная сцена/актёр и т.п.)"},
         404: {"description": "Неизвестный world_id"},
-        503: {"description": "Inference disabled"},
+        500: {"description": "Внутренняя ошибка сервиса"},
+        503: {"description": "Генерация отключена"},
         422: {"description": "Ошибка валидации тела запроса"},
     },
 )
@@ -205,30 +201,18 @@ def forward(
     status_code = 500
     response: ForwardResponse | ForwardError | None = None
     try:
-        response = _forward(req, db)
+        if os.getenv("ENABLE_INFERENCE", "1") == "0":
+            raise InferenceDisabled()
+        response = run_forward(req, db)
         status_code = 200
         return response
-    except HTTPException as error:
+    except ApiError as error:
         status_code = error.status_code
-        response = ForwardError(detail=str(error.detail))
+        response = ForwardError(detail=str(error))
         raise
     finally:
         elapsed_ms = (time.perf_counter() - started) * 1000
         record_prediction(history_db, req, response, status_code, elapsed_ms)
-
-
-def _forward(req: ForwardRequest, db: Session) -> ForwardResponse:
-    if os.getenv("ENABLE_INFERENCE", "1") == "0":
-        raise HTTPException(
-            status_code=503,
-            detail="Inference disabled. Start the API with compose.gpu.yaml.",
-        )
-    try:
-        return run_forward(req, db)
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.get(
