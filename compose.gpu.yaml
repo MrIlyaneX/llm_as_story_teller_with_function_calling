@@ -1,0 +1,8 @@
+services:
+  api:
+    build:
+      context: .
+      args:
+        WITH_VLLM: "1"
+    gpus: all
+    shm_size: 2gb
