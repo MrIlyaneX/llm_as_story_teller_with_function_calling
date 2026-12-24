@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
 
-from .db.session import DbSession
+from .db.session import DbSession, HistorySession, create_history_engine
 from .schemas import (
+    ForwardError,
     ForwardRequest,
     ForwardResponse,
     HealthResponse,
+    HistoryDeleted,
+    HistoryItem,
     ModelInfo,
     ServiceInfo,
+    StatsResponse,
     TokenRequest,
     TokenResponse,
     WorldDefinition,
@@ -29,10 +35,14 @@ from .security import (
     validate_auth_config,
 )
 from .service import (
+    clear_history,
     get_config,
     list_world_definitions,
     llm_loaded,
     model_info,
+    prediction_history,
+    prediction_stats,
+    record_prediction,
     run_forward,
     world_state,
 )
@@ -46,7 +56,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # При сборке образа Docker модуль импортируется без секретов.
     # Поэтому проверяем их наличие при запуске приложения.
     validate_auth_config()
-    yield
+    engine = create_history_engine()
+    app.state.history_engine = engine
+    try:
+        yield
+    finally:
+        engine.dispose()
 
 
 app = FastAPI(
@@ -94,6 +109,9 @@ def info() -> ServiceInfo:
             "GET  /worlds/{world_id} — состояние мира (сущности, события, версия)",
             "POST /worlds/{world_id}/reset — пересоздать мир из YAML (требует JWT)",
             "POST /forward — один ход мастера",
+            "GET  /stats — статистика вызовов /forward",
+            "GET  /history — история запросов и ответов (требуется JWT)",
+            "DELETE /history — очистка истории запросов (требуется JWT)",
             "GET  /models — сведения о базовой модели и LoRA-адаптере",
             "GET  /docs — Swagger UI",
         ],
@@ -101,7 +119,7 @@ def info() -> ServiceInfo:
         endpoints=[
             "/health", "/info", "/auth/token", "/models",
             "/worlds", "/worlds/{world_id}", "/worlds/{world_id}/reset",
-            "/forward", "/docs", "/openapi.json",
+            "/forward", "/stats", "/history", "/docs", "/openapi.json",
         ],
     )
 
@@ -180,7 +198,26 @@ def world_reset(
         422: {"description": "Ошибка валидации тела запроса"},
     },
 )
-def forward(req: ForwardRequest, db: DbSession) -> ForwardResponse:
+def forward(
+    req: ForwardRequest, db: DbSession, history_db: HistorySession
+) -> ForwardResponse:
+    started = time.perf_counter()
+    status_code = 500
+    response: ForwardResponse | ForwardError | None = None
+    try:
+        response = _forward(req, db)
+        status_code = 200
+        return response
+    except HTTPException as error:
+        status_code = error.status_code
+        response = ForwardError(detail=str(error.detail))
+        raise
+    finally:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        record_prediction(history_db, req, response, status_code, elapsed_ms)
+
+
+def _forward(req: ForwardRequest, db: Session) -> ForwardResponse:
     if os.getenv("ENABLE_INFERENCE", "1") == "0":
         raise HTTPException(
             status_code=503,
@@ -192,3 +229,49 @@ def forward(req: ForwardRequest, db: DbSession) -> ForwardResponse:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get(
+    "/stats",
+    response_model=StatsResponse,
+    tags=["history"],
+    summary="Получить статистику вызовов /forward",
+    description=(
+        "Учитываются все запросы, прошедшие валидацию, включая ответы с ошибками. "
+        "Время обработки измеряется в миллисекундах до записи в историю. "
+        "Если история пуста, поле response_time_ms равно null."
+    ),
+)
+def stats(db: HistorySession) -> StatsResponse:
+    return prediction_stats(db)
+
+
+@app.get(
+    "/history",
+    response_model=list[HistoryItem],
+    tags=["history"],
+    summary="Получить историю запросов к модели, начиная с последних",
+    responses={401: {"description": "Требуется действительный JWT"}},
+)
+def get_history(
+    db: HistorySession,
+    _user: str = Depends(get_current_user),
+    world_id: str | None = Query(default=None, min_length=1, max_length=128),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> list[HistoryItem]:
+    return prediction_history(db, world_id, limit, offset)
+
+
+@app.delete(
+    "/history",
+    response_model=HistoryDeleted,
+    tags=["history"],
+    summary="Очистить историю запросов и статистику для всех миров",
+    description="Состояние игровых миров и их журналы событий сохраняются.",
+    responses={401: {"description": "Требуется действительный JWT"}},
+)
+def delete_history(
+    db: HistorySession, _user: str = Depends(get_current_user)
+) -> HistoryDeleted:
+    return clear_history(db)

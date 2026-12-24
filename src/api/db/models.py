@@ -1,8 +1,9 @@
-"""Модели SQLAlchemy описывают только те поля, которые читает API."""
+"""Модели SQLAlchemy описывают игровые миры и историю запросов к сервису."""
 
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON
+from sqlalchemy import JSON, DateTime, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -24,3 +25,21 @@ class Event(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     scene_id: Mapped[str]
     text: Mapped[str]
+
+
+class HistoryBase(DeclarativeBase):
+    """Таблицы сервиса хранятся отдельно от таблиц игрового движка."""
+
+
+class PredictionHistory(HistoryBase):
+    __tablename__ = "prediction_history"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    model_id: Mapped[str | None]
+    request: Mapped[dict[str, Any]] = mapped_column(JSON)
+    response: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    status_code: Mapped[int]
+    response_time_ms: Mapped[float]

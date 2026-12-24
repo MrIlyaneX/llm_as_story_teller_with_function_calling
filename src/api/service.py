@@ -2,25 +2,35 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from statistics import fmean, quantiles
 from typing import Any
 from uuid import uuid4
 
 import yaml
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.config import ROOT, load_config
 
-from .db import repository
+from .db import history, repository
+from .db.models import PredictionHistory
 from .schemas import (
     CommittedEvent,
+    ForwardError,
     ForwardRequest,
     ForwardResponse,
+    HistoryDeleted,
+    HistoryItem,
     ModelInfo,
+    ResponseTimeStats,
+    StatsResponse,
     TechnicalCounters,
     WorldDefinition,
     WorldEntitySummary,
@@ -29,6 +39,8 @@ from .schemas import (
 
 DEFAULT_CONFIG_PATH = Path(os.getenv("CONFIG_PATH", str(ROOT / "configs/project.yaml")))
 DEFAULT_WORLDS_DIR = Path(os.getenv("WORLDS_DIR", str(ROOT / "worlds")))
+
+logger = logging.getLogger(__name__)
 
 _llm_lock = threading.Lock()
 _generation_lock = threading.Lock()
@@ -149,7 +161,7 @@ def _initial_entities_for(world_id: str) -> list[dict[str, Any]]:
 
 
 def _world_defaults(world_id: str) -> tuple[str | None, str | None]:
-    """Возвращает правила и описание мира (world_rules, setting), если они заданы в файле setting.yaml."""
+    """Возвращает правила и описание мира, если они заданы в файле setting.yaml."""
     definition = get_world_definition(world_id)
     if definition.source != "setting":
         return None, None
@@ -215,9 +227,10 @@ def list_world_definitions_cached() -> list[WorldDefinition]:
 def model_info(cfg: dict) -> ModelInfo:
     model = cfg["model"]
     engine = model.get("engine", {})
+    base_model = engine.get("model") or model.get("id")
     return ModelInfo(
-        name=str(model.get("name") or engine.get("model") or "unknown"),
-        base_model=engine.get("model"),
+        name=str(model.get("name") or base_model or "unknown"),
+        base_model=base_model,
         adapter=model.get("lora_path"),
         lora_id=model.get("lora_id"),
         tools_in_system=bool(model.get("tools_in_system", False)),
@@ -277,3 +290,60 @@ def run_forward(req: ForwardRequest, db: Session) -> ForwardResponse:
         latency_ms=latency_ms,
         world_id=req.world_id,
     )
+
+
+def record_prediction(
+    db: Session,
+    req: ForwardRequest,
+    response: ForwardResponse | ForwardError | None,
+    status_code: int,
+    response_time_ms: float,
+) -> None:
+    model_id = None
+    if isinstance(response, ForwardResponse):
+        model_id = model_info(get_config()).base_model
+    prediction = PredictionHistory(
+        model_id=model_id,
+        request=req.model_dump(mode="json"),
+        response=response.model_dump(mode="json") if response else None,
+        status_code=status_code,
+        response_time_ms=response_time_ms,
+    )
+    try:
+        history.save_prediction(db, prediction)
+    except SQLAlchemyError as error:
+        # Движок уже мог изменить мир, поэтому возвращаем игроку результат хода.
+        logger.error("Не удалось записать запрос в историю (%s).", type(error).__name__)
+
+
+def prediction_history(
+    db: Session, world_id: str | None, limit: int, offset: int
+) -> list[HistoryItem]:
+    records = history.list_predictions(db, world_id, limit, offset)
+    return [HistoryItem.model_validate(record) for record in records]
+
+
+def prediction_stats(db: Session) -> StatsResponse:
+    records = history.prediction_timings(db)
+    counts = Counter(status for status, _ in records)
+    times = [elapsed for _, elapsed in records]
+    successful = sum(count for status, count in counts.items() if 200 <= status < 300)
+    timing = None
+    if times:
+        if len(times) == 1:
+            p50 = p95 = p99 = times[0]
+        else:
+            percentiles = quantiles(times, n=100, method="inclusive")
+            p50, p95, p99 = percentiles[49], percentiles[94], percentiles[98]
+        timing = ResponseTimeStats(mean=fmean(times), p50=p50, p95=p95, p99=p99)
+    return StatsResponse(
+        total_requests=len(times),
+        successful_requests=successful,
+        failed_requests=len(times) - successful,
+        by_status=dict(counts),
+        response_time_ms=timing,
+    )
+
+
+def clear_history(db: Session) -> HistoryDeleted:
+    return HistoryDeleted(deleted=history.delete_predictions(db))

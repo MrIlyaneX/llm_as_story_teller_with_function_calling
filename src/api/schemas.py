@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -110,6 +111,42 @@ class ForwardResponse(BaseModel):
     trace: list[JsonValue] | None = None
     latency_ms: float
     world_id: str
+
+
+class ForwardError(BaseModel):
+    detail: str
+
+
+class HistoryItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime = Field(description="Время записи в UTC.")
+    model_id: str | None
+    request: ForwardRequest
+    response: ForwardResponse | ForwardError | None
+    status_code: int
+    response_time_ms: float
+
+
+class ResponseTimeStats(BaseModel):
+    mean: float
+    p50: float
+    p95: float
+    p99: float
+
+
+class StatsResponse(BaseModel):
+    total_requests: int
+    successful_requests: int
+    failed_requests: int
+    by_status: dict[int, int]
+    response_time_ms: ResponseTimeStats | None
+
+
+class HistoryDeleted(BaseModel):
+    deleted: int
+
 
 class TokenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")

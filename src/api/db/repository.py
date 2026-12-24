@@ -1,6 +1,5 @@
 """Модуль отвечает за создание, чтение и сброс игровых миров в SQLite."""
 
-import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -9,13 +8,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.config import ROOT
 from src.engine.store import init_world
 
 from .models import Entity, Event
-from .session import world_engine
+from .session import data_dir, world_engine
 
-DEFAULT_DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data" / "worlds")))
 _world_init_lock = threading.Lock()
 
 
@@ -23,7 +20,7 @@ def _db_path_for(world_id: str) -> Path:
     safe = world_id.replace("/", "__").replace("\\", "__")
     if not safe or safe.startswith(".") or ".." in safe:
         raise ValueError(f"Invalid world_id: {world_id!r}")
-    return DEFAULT_DATA_DIR / f"{safe}.db"
+    return data_dir() / f"{safe}.db"
 
 
 def ensure_world(
