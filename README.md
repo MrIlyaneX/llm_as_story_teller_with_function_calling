@@ -152,6 +152,8 @@
 docker compose up --build -d --wait
 ```
 
+Зависимости сервиса описаны в `pyproject.toml`, версии зафиксированы в `uv.lock`. Группа `api` нужна для базового запуска, группа `gpu` включает `api` и vLLM для обычного Linux x86-64. Скачанные пакеты сохраняются в кэше BuildKit
+
 По умолчанию документация API доступна в [Swagger UI](http://localhost:8000/docs). Порт сервиса можно изменить через переменную `API_PORT` в локальном файле `.env`. Пример настроек есть в `.env.example`.
 
 Первые два запроса позволяют проверить доступность сервиса и получить описание модели. Третий возвращает текущее состояние мира `story_teller`. В Windows PowerShell для этих запросов используется `curl.exe`.
@@ -174,7 +176,20 @@ curl http://localhost:8000/worlds/story_teller
 docker compose -f compose.yaml -f compose.gpu.yaml up --build -d --wait
 ```
 
-Модель загружается при первом ходе. До этого `GET /health` возвращает `llm_loaded=false`, даже если сервис уже принимает запросы.
+Модель загружается в видеопамять при первом ходе. До этого `GET /health` возвращает `llm_loaded=false`, даже если сервис уже принимает запросы.
+
+Compose монтирует том `model_cache` в `/home/storyteller/.cache`. В нём сохраняются веса Hugging Face и кэши vLLM, CUDA и Triton.
+
+```sh
+docker buildx create --name storyteller-gpu --driver docker-container --driver-opt default-load=true --bootstrap
+```
+
+Для первой сборки и после изменения проекта используйте тот же сборщик. Для обычного перезапуска достаточно второй команды.
+
+```sh
+docker compose -f compose.yaml -f compose.gpu.yaml build --builder storyteller-gpu api
+docker compose -f compose.yaml -f compose.gpu.yaml up --no-build -d --wait
+```
 
 ### PostgreSQL
 

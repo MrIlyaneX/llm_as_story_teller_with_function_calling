@@ -6,3 +6,11 @@ services:
         WITH_VLLM: "1"
     gpus: all
     shm_size: 2gb
+    environment:
+      CUDA_CACHE_PATH: /home/storyteller/.cache/cuda
+      TRITON_CACHE_DIR: /home/storyteller/.cache/triton
+    volumes:
+      - model_cache:/home/storyteller/.cache
+
+volumes:
+  model_cache:

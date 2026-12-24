@@ -1,5 +1,6 @@
 **
-!requirements-api.txt
+!pyproject.toml
+!uv.lock
 !src/
 !src/**/*.py
 !configs/
