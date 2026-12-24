@@ -37,6 +37,8 @@ api = [
     "jsonschema>=4,<5",
     "SQLAlchemy>=2,<3",
     "psycopg[binary]>=3.2,<4",
+    "PyJWT",
+    "python-dotenv",
 ]
 gpu = [
     { include-group = "api" },

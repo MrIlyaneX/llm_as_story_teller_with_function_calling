@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import os
-
-from fastapi import FastAPI, HTTPException
+from contextlib import asynccontextmanager
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from .schemas import (
@@ -13,8 +13,17 @@ from .schemas import (
     HealthResponse,
     ModelInfo,
     ServiceInfo,
+    TokenRequest,
+    TokenResponse,
     WorldDefinition,
     WorldState,
+)
+from .security import (
+    JWT_EXPIRE_MINUTES,
+    authenticate_user,
+    create_access_token,
+    get_current_user,
+    validate_auth_config,
 )
 from .service import (
     get_config,
@@ -30,6 +39,13 @@ from .service import (
 SERVICE_VERSION = os.getenv("SERVICE_VERSION", "0.1.0")
 SERVICE_NAME = "LLM Game Master API"
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Проверяем секреты при старте контейнера/процесса,
+    # но не при импорте (иначе упадёт docker build smoke-тест).
+    validate_auth_config()
+    yield
+
 app = FastAPI(
     title=SERVICE_NAME,
     version=SERVICE_VERSION,
@@ -38,6 +54,7 @@ app = FastAPI(
         "(src/engine/store.py), начальное состояние создаётся из YAML в worlds/. "
         "Основной сценарий — POST /forward."
     ),
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -69,16 +86,17 @@ def info() -> ServiceInfo:
             "и возвращает нарратив для игрока."
         ),
         capabilities=[
+            "POST /auth/token — выдача JWT по логину и паролю",
             "GET  /worlds — список определений миров (setting + scenarios)",
             "GET  /worlds/{world_id} — состояние мира (сущности, события, версия)",
-            "POST /worlds/{world_id}/reset — пересоздать мир из YAML",
+            "POST /worlds/{world_id}/reset — пересоздать мир из YAML (требует JWT)",
             "POST /forward — один ход мастера",
             "GET  /models — сведения о базовой модели и LoRA-адаптере",
             "GET  /docs — Swagger UI",
         ],
         models=[model_info(cfg)],
         endpoints=[
-            "/health", "/info", "/models",
+            "/health", "/info", "/auth/token", "/models",
             "/worlds", "/worlds/{world_id}", "/worlds/{world_id}/reset",
             "/forward", "/docs", "/openapi.json",
         ],
@@ -90,12 +108,34 @@ def models() -> list[ModelInfo]:
     return [model_info(get_config())]
 
 
+@app.post(
+    "/auth/token",
+    response_model=TokenResponse,
+    tags=["auth"],
+    summary="Получить JWT по логину и паролю",
+    responses={401: {"description": "Неверные учётные данные"}},
+)
+def login(req: TokenRequest) -> TokenResponse:
+    if not authenticate_user(req.username, req.password):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return TokenResponse(
+        access_token=create_access_token(req.username),
+        expires_in=JWT_EXPIRE_MINUTES * 60,
+    )
+
+
 @app.get("/worlds", response_model=list[WorldDefinition], tags=["worlds"])
 def worlds() -> list[WorldDefinition]:
     return list_world_definitions()
 
 
-@app.get("/worlds/{world_id}", response_model=WorldState, tags=["worlds"])
+# {world_id:path} нужен, чтобы id вида "story_teller/inspect_warehouse_wall"
+# (пак + кейс из scenarios.yaml) матчились роутером.
+@app.get("/worlds/{world_id:path}", response_model=WorldState, tags=["worlds"])
 def world(world_id: str) -> WorldState:
     try:
         return world_state(world_id)
@@ -106,12 +146,16 @@ def world(world_id: str) -> WorldState:
 
 
 @app.post(
-    "/worlds/{world_id}/reset",
+    "/worlds/{world_id:path}/reset",
     response_model=WorldState,
     tags=["worlds"],
     summary="Пересоздать SQLite-мир из YAML (удаляет все события)",
+    responses={401: {"description": "Требуется действительный JWT"}},
 )
-def world_reset(world_id: str) -> WorldState:
+def world_reset(
+    world_id: str,
+    _user: str = Depends(get_current_user),
+) -> WorldState:
     try:
         get_world_definition(world_id)
         reset_world(world_id)
