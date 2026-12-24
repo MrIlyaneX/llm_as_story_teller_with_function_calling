@@ -1,0 +1,12 @@
+services:
+  api:
+    image: ${COMPOSE_PROJECT_NAME}-api:light
+    build:
+      args:
+        WITH_VLLM: "0"
+    gpus: !reset []
+    shm_size: !reset null
+    environment:
+      ENABLE_INFERENCE: "0"
+    volumes: !override
+      - worlds:/app/data/worlds

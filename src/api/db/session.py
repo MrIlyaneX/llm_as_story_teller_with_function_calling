@@ -31,9 +31,13 @@ def get_db() -> Iterator[Session]:
 
 
 def create_history_engine() -> Engine:
-    path = data_dir() / "history.sqlite3"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(URL.create("sqlite", database=str(path)))
+    database_url = os.getenv("DATABASE_URL")
+    if database_url:
+        engine = create_engine(database_url, pool_pre_ping=True)
+    else:
+        path = data_dir() / "history.sqlite3"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(URL.create("sqlite", database=str(path)))
     HistoryBase.metadata.create_all(engine)
     return engine
 

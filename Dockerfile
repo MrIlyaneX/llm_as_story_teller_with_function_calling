@@ -1,4 +1,4 @@
-ARG WITH_VLLM=0
+ARG WITH_VLLM=1
 FROM ghcr.io/astral-sh/uv:0.11.6 AS uv
 
 FROM python:3.12-slim AS inference-0
@@ -19,6 +19,8 @@ RUN --mount=from=uv,source=/uv,target=/bin/uv \
 # Triton и TorchInductor компилируют ядра при первом запуске модели.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libgomp1 && rm -rf /var/lib/apt/lists/*
+ENV CUDA_CACHE_PATH=/home/storyteller/.cache/cuda \
+    TRITON_CACHE_DIR=/home/storyteller/.cache/triton
 
 FROM inference-${WITH_VLLM} AS api
 RUN useradd --create-home --uid 10001 storyteller && \

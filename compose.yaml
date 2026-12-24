@@ -1,17 +1,45 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: storyteller
+      POSTGRES_USER: storyteller
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD в .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "storyteller", "-d", "storyteller"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   api:
+    image: ${COMPOSE_PROJECT_NAME}-api:gpu
+    pull_policy: never
     build: .
+    gpus: all
+    shm_size: 2gb
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      ENABLE_INFERENCE: "1"
+      DATABASE_URL: postgresql+psycopg://storyteller:${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD в .env}@db:5432/storyteller
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
       - worlds:/app/data/worlds
+      - model_cache:/home/storyteller/.cache
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 15s
-    env_file:
-      - .env
+
 volumes:
   worlds:
+  pgdata:
+  model_cache:
