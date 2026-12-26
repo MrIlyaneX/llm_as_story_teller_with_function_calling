@@ -1,0 +1,56 @@
+name: Border camp
+premise: >
+  Rinn is a local goblin serving as a junior scout in a ten-person squad.
+  The squad belongs to a hundred under a larger field command. They have arrived
+  at a border camp, where an old road needs to be surveyed before regular supply
+  traffic resumes. Rinn has been told to learn what blocks the road and report
+  back. No route, encounter or solution has been chosen for him.
+tone: >
+  Open fantasy with journeys, schools, unusual abilities and human-scale concerns.
+  Darker events are possible, as are honest help, peaceful days and lasting success.
+  The player may travel alone; a party and power progression are optional.
+rules:
+  - Established facts persist; compatible new details may be created when needed.
+  - Physical and magical effects follow their means, conditions and limits.
+  - A skill enables its stated effects; unfamiliar combinations may be explored.
+  - NPCs pursue goals with their own resources, relationships and available knowledge.
+  - Facts, reports, beliefs, plans and completed acts remain distinguishable.
+  - Events outside the hero's view can change the world without informing the hero.
+  - Player intentions guide attempts; voluntary choices remain with the player.
+  - Outcomes and discoveries are recorded; a saved proposal still needs semantic review.
+initial_entities:
+  - id: camp
+    description: >
+      A small border camp around a disused roadside station. The square, workshops
+      and storehouse can be described further during play. The squad has recently
+      arrived; a survey of the old road is publicly planned.
+    state:
+      kind: scene
+    known_by: [rinn, ner, oda]
+  - id: rinn
+    description: Rinn, the player's goblin character and a junior scout.
+    state:
+      kind: character
+      location: camp
+      inventory: [travel pack, iron crowbar]
+      abilities:
+        Inspection: >
+          On contact, reveals limited accessible surface details. It does not
+          automatically reveal hidden contents or provide specialist judgment.
+    known_by: [rinn, ner, oda]
+  - id: ner
+    description: >
+      Ner leads Rinn's squad. His current public task is to organize the road survey.
+      He wants reliable reports and wants the squad back before supplies run short.
+    state:
+      kind: character
+      location: camp
+    known_by: [rinn, ner, oda]
+  - id: oda
+    description: >
+      Oda keeps the camp supplies. She needs an account of the remaining food
+      before the next delivery and can negotiate work or exchanges.
+    state:
+      kind: character
+      location: camp
+    known_by: [rinn, ner, oda]

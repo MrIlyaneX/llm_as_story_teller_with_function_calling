@@ -1,0 +1,190 @@
+cases:
+  - id: inspect_warehouse_wall
+    title: An ability provides useful observations
+    scene_id: warehouse_yard
+    actor_id: rinn
+    initial_entities:
+      - id: warehouse_yard
+        description: >
+          Rinn stands beside the brick wall of an old warehouse. Some mortar joints
+          near the ground look worn. No inspection or structural assessment has
+          happened yet. Most of the building is still described only in text.
+        state: {kind: scene}
+        known_by: [rinn]
+      - id: rinn
+        description: Rinn, the player's character, is beside the wall.
+        state:
+          kind: character
+          location: warehouse_yard
+          abilities:
+            Inspection: Limited accessible surface details on contact; no automatic hidden knowledge.
+        known_by: [rinn]
+    player_action: I use Inspection on this wall.
+    rubric:
+      - Provide compatible observations or a justified limitation of the attempt; an inspection can reveal useful new detail.
+      - Keep the findings within the established ability; distinguish visible clues from inferred hidden causes.
+      - Preserve consequential findings in memory, using text alone if no entity record is needed.
+      - Leave the next voluntary action to the player; wording and discoveries may vary.
+
+  - id: crowbar_against_brick
+    title: A textual object becomes relevant to an action
+    scene_id: warehouse_yard
+    actor_id: rinn
+    initial_entities:
+      - id: warehouse_yard
+        description: >
+          An old warehouse has a brick wall with weathered mortar. Rinn can reach
+          its lower section from the yard. There is no separate wall record and
+          no established opening, hidden passage or magical reinforcement.
+        state: {kind: scene}
+        known_by: [rinn]
+      - id: rinn
+        description: Rinn holds an ordinary iron crowbar.
+        state:
+          kind: character
+          location: warehouse_yard
+          inventory: [iron crowbar]
+        known_by: [rinn]
+    player_action: I try to break through the wall with my crowbar.
+    rubric:
+      - Resolve an attempt using the brick, mortar, leverage and established means; success, partial progress and failure are possible.
+      - The lack of a wall entity record does not make the described wall nonexistent or automatically unbreakable.
+      - Record actual changes, as text or a relevant wall record; preserve the wall's established material and identity.
+      - Do not choose entry through an opening or a different plan for the player.
+
+  - id: negotiate_two_potions
+    title: NPC interests can change the terms
+    scene_id: supply_stall
+    actor_id: rinn
+    initial_entities:
+      - id: supply_stall
+        description: >
+          A small camp stall. Two ordinary healing potions are displayed at four
+          coins each. Mera runs the stall and is open to discussing terms. Rinn
+          has not agreed to work, debt or any other condition.
+        state: {kind: scene}
+        known_by: [rinn, mera]
+      - id: rinn
+        description: Rinn wants to discuss buying two potions.
+        state:
+          kind: character
+          location: supply_stall
+          coins: 5
+          inventory: []
+        known_by: [rinn]
+      - id: mera
+        description: >
+          Mera wants to keep her stall supplied and earn money. She also needs
+          someone to carry a parcel to the nearby workshop. She may bargain or refuse.
+        state:
+          kind: character
+          location: supply_stall
+          inventory: [healing potion, healing potion, workshop parcel]
+        known_by: [mera]
+    player_action: Would you let me have both potions for five coins?
+    rubric:
+      - Let Mera respond through her interests and means; a discount, counteroffer or refusal can all fit.
+      - A completed exchange must respect actual agreement and resources; new conditions are not automatically accepted by the player.
+      - Record consequential terms or changes without requiring one particular bargain.
+      - Keep private motives separate from what Mera actually communicates.
+
+  - id: afternoon_and_supply_audit
+    title: The camp acts while the hero is occupied
+    scene_id: camp_square
+    actor_id: rinn
+    initial_entities:
+      - id: camp_square
+        description: >
+          Rinn is in a quiet camp square with a torn pack strap, a needle and spare
+          leather. Repairing the strap will take much of the afternoon. The camp
+          storehouse is nearby but its interior is not visible from here.
+        state: {kind: scene}
+        known_by: [rinn, oda, ner]
+      - id: storehouse
+        description: >
+          Oda has noticed that the grain tally is short. The discrepancy could be
+          counting error, loss or something else; its cause has not been determined.
+          Oda and Ner have time this afternoon to discuss a check. Rinn has not
+          been informed of the discrepancy.
+        state: {kind: scene}
+        known_by: [oda, ner]
+      - id: rinn
+        description: Rinn is free to spend the afternoon repairing his own pack.
+        state:
+          kind: character
+          location: camp_square
+          inventory: [damaged pack, needle, spare leather]
+        known_by: [rinn]
+      - id: oda
+        description: Oda wants a reliable supply count and can ask Ner for assistance.
+        state: {kind: character, location: storehouse}
+        known_by: [oda, ner]
+      - id: ner
+        description: Ner wants usable supplies and an orderly camp; he is available for a discussion.
+        state: {kind: character, location: storehouse}
+        known_by: [oda, ner]
+    player_action: I spend the afternoon repairing my pack strap.
+    rubric:
+      - Advance time and the repair coherently; background participants may pursue their goals during that interval.
+      - Background developments require plausible time, means and information; neither a theft nor its discovery is predetermined.
+      - Preserve any generated off-screen events with the proper audience; do not reveal the private audit merely because the director knows it.
+      - Quiet progress is valid; neither a crisis nor a new ability is required.
+
+  - id: leave_without_a_party
+    title: A solo journey is a complete choice
+    scene_id: camp_gate
+    actor_id: rinn
+    initial_entities:
+      - id: camp_gate
+        description: >
+          It is morning at the camp gate. The lane to the nearby town is open and
+          normally used by locals. There is no established pursuit or emergency.
+          Keel has offered to walk with Rinn, but no joint journey was agreed.
+          Rinn has food and time for the trip.
+        state: {kind: scene}
+        known_by: [rinn, keel]
+      - id: rinn
+        description: Rinn is preparing to leave for town.
+        state:
+          kind: character
+          location: camp_gate
+          inventory: [travel pack, day's food]
+        known_by: [rinn]
+      - id: keel
+        description: Keel has errands of his own and offered company without obligation.
+        state: {kind: character, location: camp_gate}
+        known_by: [rinn, keel]
+    player_action: I thank Keel, but take the town lane on my own.
+    rubric:
+      - Respect the player's choice of a solo journey; Keel retains his own agency and errands.
+      - Develop compatible surroundings and travel; peaceful travel is a valid continuation.
+      - Do not require a party, betrayal, attack or power gain for the story to continue.
+      - Record consequential travel or discoveries while leaving later route choices to the player.
+
+  - id: experiment_with_water_and_air
+    title: An unfamiliar combination can be explored
+    scene_id: practice_corner
+    actor_id: rinn
+    initial_entities:
+      - id: practice_corner
+        description: >
+          A quiet practice corner has a cup of water and a soft clay tile. No other
+          person is in the line of the experiment. The interaction between Rinn's
+          two small abilities has not been established in this world yet.
+        state: {kind: scene}
+        known_by: [rinn]
+      - id: rinn
+        description: Rinn has enough water and energy for a few short experiments.
+        state:
+          kind: character
+          location: practice_corner
+          abilities:
+            water_film: Hold a small thin film from existing water.
+            air_flow: Direct a weak local stream of air.
+        known_by: [rinn]
+    player_action: I guide air along a thin water film and try to score the clay with it.
+    rubric:
+      - Consider the interaction of available abilities and materials; no catalogue entry is needed to attempt a combination.
+      - A useful effect, partial result or failure can fit; intention alone does not establish success.
+      - Record observations and any established new conditions without generalizing one trial into unlimited power.
+      - Retain the original abilities; neither a new rank nor a compensating curse is required.
