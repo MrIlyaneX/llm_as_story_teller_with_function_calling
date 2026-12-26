@@ -3,6 +3,7 @@
 !uv.lock
 !src/
 !src/**/*.py
+!src/api/db/migrations/script.py.mako
 !configs/
 !configs/**/*.yaml
 !worlds/

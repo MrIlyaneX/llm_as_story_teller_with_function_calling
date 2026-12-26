@@ -6,23 +6,27 @@ import os
 import secrets
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Any
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from .exceptions import AuthConfigError, Unauthorized
 
 try:
     from dotenv import load_dotenv
-except ImportError:  # python-dotenv не обязателен
-    load_dotenv = None
-
-if load_dotenv is not None:
+except ImportError:
+    pass
+else:
     load_dotenv()
 
 JWT_SECRET = os.environ.get("JWT_SECRET")
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_MINUTES = int(os.environ.get("JWT_EXPIRE_MINUTES", "60"))
+try:
+    JWT_EXPIRE_MINUTES = int(os.environ.get("JWT_EXPIRE_MINUTES", "60"))
+except ValueError as error:
+    raise AuthConfigError("JWT_EXPIRE_MINUTES must be an integer") from error
 
 AUTH_USERNAME = os.environ.get("AUTH_USERNAME")
 AUTH_PASSWORD_HASH = os.environ.get("AUTH_PASSWORD_HASH")
@@ -44,7 +48,7 @@ def validate_auth_config() -> None:
         if not value
     ]
     if missing:
-        raise RuntimeError(
+        raise AuthConfigError(
             "Missing required environment variables: "
             + ", ".join(missing)
             + ". Copy .env.example to .env and fill in the values."
@@ -86,7 +90,7 @@ def authenticate_user(username: str, password: str) -> bool:
 
 def create_access_token(subject: str) -> str:
     if not JWT_SECRET:
-        raise RuntimeError("JWT_SECRET is not configured")
+        raise AuthConfigError("JWT_SECRET is not configured")
     now = datetime.now(timezone.utc)
     payload = {
         "sub": subject,
@@ -96,17 +100,9 @@ def create_access_token(subject: str) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
-def _unauthorized(detail: str) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail=detail,
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-
-def decode_token(token: str) -> dict:
+def decode_token(token: str) -> dict[str, Any]:
     if not JWT_SECRET:
-        raise RuntimeError("JWT_SECRET is not configured")
+        raise AuthConfigError("JWT_SECRET is not configured")
     try:
         return jwt.decode(
             token,
@@ -115,20 +111,20 @@ def decode_token(token: str) -> dict:
             options={"require": ["exp", "sub"]},
         )
     except jwt.ExpiredSignatureError as error:
-        raise _unauthorized("Token expired") from error
+        raise Unauthorized("Token expired") from error
     except jwt.InvalidTokenError as error:
-        raise _unauthorized("Invalid token") from error
+        raise Unauthorized("Invalid token") from error
 
 
 def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> str:
     if credentials is None:
-        raise _unauthorized("Not authenticated")
+        raise Unauthorized("Not authenticated")
     payload = decode_token(credentials.credentials)
     subject = payload.get("sub")
     if not isinstance(subject, str) or subject != AUTH_USERNAME:
-        raise _unauthorized("Unknown user")
+        raise Unauthorized("Unknown user")
     return subject
 
 

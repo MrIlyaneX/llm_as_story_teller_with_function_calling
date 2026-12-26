@@ -36,6 +36,7 @@ api = [
     "omegaconf>=2.3,<3",
     "jsonschema>=4,<5",
     "SQLAlchemy>=2,<3",
+    "alembic>=1.16,<2",
     "psycopg[binary]>=3.2,<4",
     "PyJWT",
     "python-dotenv",
@@ -48,6 +49,10 @@ dev = ["ruff", "pytest", "mypy", "pre-commit", "tokenizers==0.23.3"]
 
 [tool.uv]
 default-groups = ["dev", "gpu"]
+
+[tool.alembic]
+script_location = "%(here)s/src/api/db/migrations"
+prepend_sys_path = ["%(here)s"]
 
 [tool.ruff]
 target-version = "py311"
