@@ -38,7 +38,8 @@ def create_history_engine() -> Engine:
         path = data_dir() / "history.sqlite3"
         path.parent.mkdir(parents=True, exist_ok=True)
         engine = create_engine(URL.create("sqlite", database=str(path)))
-    HistoryBase.metadata.create_all(engine)
+    if engine.dialect.name == "sqlite":
+        HistoryBase.metadata.create_all(engine)
     return engine
 
 

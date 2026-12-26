@@ -148,7 +148,7 @@
 
 По умолчанию `docker build .` собирает образ с vLLM, а `docker compose up` запускает API с доступом к GPU и PostgreSQL 16. Для генерации нужны Linux x86-64, видеокарта NVIDIA и поддержка GPU в Docker. Без видеокарты используйте режим light. Все команды выполняются из корня проекта.
 
-Перед первым запуском скопируйте `.env.example` в `.env`. В `POSTGRES_PASSWORD` укажите случайный пароль из 32 или более латинских букв и цифр. Если у вас уже есть том `pgdata`, используйте прежний пароль базы. Compose сам сформирует строку подключения `DATABASE_URL` и запустит API, когда PostgreSQL будет готов принимать подключения.
+Перед первым запуском скопируйте `.env.example` в `.env`. В `POSTGRES_PASSWORD` укажите случайный пароль из 32 или более латинских букв и цифр. Если у вас уже есть том `pgdata`, используйте прежний пароль базы. Compose сам сформирует строку подключения `DATABASE_URL` для миграций и API.
 
 Для `JWT_SECRET` используйте случайную строку, например результат команды `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Задайте имя пользователя `AUTH_USERNAME` и заполните `AUTH_PASSWORD_HASH` по инструкции в шаблоне. Выберите одну команду запуска.
 
@@ -172,7 +172,7 @@ docker compose -f compose.yaml -f compose.light.yaml up --build -d --wait
 
 ```sh
 docker buildx create --name storyteller-gpu --driver docker-container --driver-opt default-load=true --bootstrap
-docker compose build --builder storyteller-gpu api
+docker compose build --builder storyteller-gpu migrate api
 docker compose up --no-build -d --wait
 ```
 
@@ -213,9 +213,36 @@ curl -H "Authorization: Bearer $TOKEN" "http://localhost:8000/history?world_id=s
 curl -X DELETE -H "Authorization: Bearer $TOKEN" http://localhost:8000/history
 ```
 
+### Миграции PostgreSQL
+
+В обоих режимах Compose дожидается готовности PostgreSQL и запускает одноразовый сервис `migrate`. Он выполняет `alembic upgrade head` без GPU и vLLM. Только после успешного завершения `migrate` запускается API. Статус `Exited (0)` у контейнера миграций означает, что всё прошло успешно. Если миграция завершилась с ошибкой, посмотрите `docker compose logs migrate`.
+
+Первая миграция `0001` создаёт таблицу `prediction_history` в пустой базе. Если в старом томе `pgdata` таблицу ранее создал `create_all()`, а ревизия ещё не отмечена, запуск остановится. Перед переходом на Alembic сделайте резервную копию и сверьте схему с ревизией `0001`. Только при полном совпадении можно отметить её как применённую через `alembic stamp 0001`. Игровые миры остаются в SQLite.
+
+Посмотреть текущую ревизию и сверить схему с моделями SQLAlchemy можно в запущенном контейнере.
+
+```sh
+docker compose exec api alembic current
+docker compose exec api alembic check
+```
+
+При запуске с PostgreSQL вне Compose задайте `DATABASE_URL` в окружении и выполните `uv run --locked alembic upgrade head` из корня проекта до старта API. Сам контейнер API запускает только Uvicorn.
+
+Настройки Alembic находятся в `pyproject.toml`, миграции — в [src/api/db/migrations](src/api/db/migrations). При изменении моделей истории создайте следующую ревизию, проверьте сгенерированный код и добавьте файл миграции в Git вместе с изменениями моделей.
+
+```sh
+uv run --locked alembic revision --autogenerate --rev-id 0002 -m "Описание изменения"
+```
+
+Тест миграций создаёт временную базу SQLite, применяет все ревизии, откатывает их до `base` и применяет снова. В конце он сверяет схему с моделями SQLAlchemy. Docker для этой проверки не нужен.
+
+```sh
+uv run --locked --isolated --only-group api --only-group dev pytest -q tests/test_migrations.py
+```
+
 ### Проверка записи в PostgreSQL
 
-При запуске API создаёт таблицу `prediction_history`, если её ещё нет. После успешной генерации в таблице появится запись со статусом 200, а в режиме light — со статусом 503.
+После успешной генерации в таблице появится запись со статусом 200, а в режиме light — со статусом 503.
 
 ```sh
 curl -H "Content-Type: application/json" -d '{"world_id":"story_teller","scene_id":"camp","actor_id":"rinn","player_action":"Look around."}' http://localhost:8000/forward

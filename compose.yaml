@@ -13,6 +13,19 @@ services:
       timeout: 3s
       retries: 12
 
+  migrate:
+    build:
+      context: .
+      args:
+        WITH_VLLM: "0"
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: &database_url postgresql+psycopg://storyteller:${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD в .env}@db:5432/storyteller
+
   api:
     image: ${COMPOSE_PROJECT_NAME}-api:gpu
     pull_policy: never
@@ -22,11 +35,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     env_file:
       - .env
     environment:
       ENABLE_INFERENCE: "1"
-      DATABASE_URL: postgresql+psycopg://storyteller:${POSTGRES_PASSWORD:?Укажите POSTGRES_PASSWORD в .env}@db:5432/storyteller
+      DATABASE_URL: *database_url
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
