@@ -5,6 +5,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 from xml.sax.saxutils import escape, quoteattr
 
 from jsonschema import ValidationError, validate
@@ -12,8 +13,16 @@ from jsonschema import ValidationError, validate
 from src.engine import read_world, record_event
 from src.inference import adapter_request, generate_batch
 
+if TYPE_CHECKING:
+    from vllm import LLM
 
-def parse_xml_call(block: str) -> dict:
+
+class ToolCall(TypedDict):
+    name: str
+    arguments: dict[str, Any]
+
+
+def parse_xml_call(block: str) -> ToolCall:
     """Нативные теги LFM3 нормализуем в XML; значения не исполняем."""
     # Шаблон модели выводит строки без XML-экранирования, включая < и &.
     block = re.sub(
@@ -49,7 +58,7 @@ def parse_xml_call(block: str) -> dict:
     return {"name": function.attrib["name"], "arguments": arguments}
 
 
-def parse_calls(raw: str) -> list[dict]:
+def parse_calls(raw: str) -> list[ToolCall]:
     """Разобрать JSON или нативный вызов, не выполняя код модели."""
     text = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
     native = re.fullmatch(
@@ -57,7 +66,7 @@ def parse_calls(raw: str) -> list[dict]:
     )
     if native:
         tree = ast.parse(native[1].strip(), mode="eval").body
-        calls = []
+        calls: list[ToolCall] = []
         for node in tree.elts if isinstance(tree, ast.List) else [tree]:
             if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name)
                     or node.args or any(key.arg is None for key in node.keywords)):
@@ -65,7 +74,7 @@ def parse_calls(raw: str) -> list[dict]:
             if len({key.arg for key in node.keywords}) != len(node.keywords):
                 raise ValueError("Duplicate arguments")
             calls.append({"name": node.func.id, "arguments": {
-                key.arg: ast.literal_eval(key.value) for key in node.keywords
+                cast(str, key.arg): ast.literal_eval(key.value) for key in node.keywords
             }})
     else:
         blocks = re.findall(r"<tool_call>(.*?)</tool_call>", text, re.S)
@@ -89,7 +98,13 @@ def parse_calls(raw: str) -> list[dict]:
     return calls
 
 
-def execute_call(path: Path, call: dict, turn: dict, call_id: str, cfg: dict) -> dict:
+def execute_call(
+    path: Path,
+    call: ToolCall,
+    turn: dict[str, Any],
+    call_id: str,
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
     """Проверить контракт и права чтения; вернуть действительный ответ хранилища."""
     name, arguments = call["name"], call["arguments"]
     definitions = {tool["function"]["name"]: tool["function"] for tool in cfg["tools"]}
@@ -108,7 +123,13 @@ def execute_call(path: Path, call: dict, turn: dict, call_id: str, cfg: dict) ->
     return record_event(path, call_id=call_id, **arguments)
 
 
-def run_turn(llm, cfg: dict, path: Path, turn: dict, turn_id: str) -> dict:
+def run_turn(
+    llm: "LLM",
+    cfg: dict[str, Any],
+    path: Path,
+    turn: dict[str, Any],
+    turn_id: str,
+) -> dict[str, Any]:
     """Не считаем запись доказательством правдоподобия; сохраняем весь обмен."""
     mode = turn.get("mode", "player_turn")
     if mode not in {"player_turn", "background"}:

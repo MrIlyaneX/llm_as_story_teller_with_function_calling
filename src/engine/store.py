@@ -5,14 +5,27 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, cast
+
+
+class WorldEntity(TypedDict):
+    id: str
+    description: str
+    state: dict[str, Any]
+
+
+class WorldEvent(TypedDict):
+    id: int
+    scene_id: str
+    text: str
+    changes: list[dict[str, Any]]
 
 
 def encoded(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
-def init_world(path: str | Path, initial_entities: list[dict]) -> None:
+def init_world(path: str | Path, initial_entities: list[dict[str, Any]]) -> None:
     """Создать новое хранилище; повторный вызов не меняет существующий мир."""
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
@@ -43,10 +56,12 @@ def init_world(path: str | Path, initial_entities: list[dict]) -> None:
 
 
 def version(db: sqlite3.Connection) -> int:
-    return db.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+    return cast(
+        int, db.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+    )
 
 
-def apply_change(entities: dict[str, dict], change: dict) -> None:
+def apply_change(entities: dict[str, WorldEntity], change: dict[str, Any]) -> None:
     identity = change["entity_id"]
     if identity not in entities:
         entities[identity] = {"id": identity, "description": "", "state": {}}
@@ -61,10 +76,10 @@ def apply_change(entities: dict[str, dict], change: dict) -> None:
 
 def reconstruct(
     db: sqlite3.Connection, perspective: str
-) -> tuple[dict[str, dict], list[dict]]:
+) -> tuple[dict[str, WorldEntity], list[WorldEvent]]:
     """Видимое состояние собирается без наследования скрытых полей мира."""
-    entities: dict[str, dict] = {}
-    events: list[dict] = []
+    entities: dict[str, WorldEntity] = {}
+    events: list[WorldEvent] = []
     for identity, description, state, known_by in db.execute(
         "SELECT id, description, state, known_by FROM entities "
         "WHERE created_version = 0"
@@ -95,7 +110,7 @@ def read_world(
     perspective: str,
     max_records: int = 20,
     max_chars: int = 8000,
-) -> dict:
+) -> dict[str, Any]:
     """Ограниченный поиск; отсутствие результата не доказывает отсутствие факта."""
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("BEGIN")
@@ -113,7 +128,7 @@ def read_world(
         key=lambda item: (item[0], item[2]["id"] if item[1] == "events" else 0),
         reverse=True,
     )
-    result = {
+    result: dict[str, Any] = {
         "ok": True,
         "world_version": current,
         "context": "Relevant recorded entities and events.",
@@ -139,8 +154,8 @@ def record_event(
     scene_id: str,
     text: str,
     known_by: list[str],
-    changes: list[dict],
-) -> dict:
+    changes: list[dict[str, Any]],
+) -> dict[str, Any]:
     """Проверить предложение целиком и сохранить событие одним коммитом."""
     request = encoded(
         {

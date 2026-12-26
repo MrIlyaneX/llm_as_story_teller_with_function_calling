@@ -45,7 +45,15 @@ gpu = [
     { include-group = "api" },
     "vllm==0.34.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
-dev = ["ruff", "pytest", "mypy", "pre-commit", "tokenizers==0.23.3"]
+dev = [
+    "ruff",
+    "pytest",
+    "mypy",
+    "types-PyYAML",
+    "types-jsonschema",
+    "pre-commit",
+    "tokenizers==0.23.3",
+]
 
 [tool.uv]
 default-groups = ["dev", "gpu"]
@@ -66,3 +74,9 @@ testpaths = ["tests"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
+plugins = ["pydantic.mypy"]
+
+# В режиме light библиотека vLLM не устанавливается.
+[[tool.mypy.overrides]]
+module = "vllm.*"
+ignore_missing_imports = true

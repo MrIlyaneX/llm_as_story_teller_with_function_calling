@@ -8,6 +8,64 @@
 
 Куратор: Поспелов Артем
 
+## Быстрый старт
+
+Для генерации нужны Linux x86-64 и доступ к видеокарте NVIDIA из Docker. Без GPU можно поднять API и PostgreSQL в режиме `light`.
+
+### Запуск API в Docker
+
+При первом запуске копируем [`.env.example`](.env.example) в `.env` в корне проекта и заполняем три пустых поля.
+
+<details>
+<summary>Как заполнить .env через uv (Bash или Zsh)</summary>
+
+Заменяем строки `POSTGRES_PASSWORD` и `JWT_SECRET` в `.env` выводом второй команды. Если база уже есть, оставляем её прежний пароль.
+
+```sh
+cp -n .env.example .env
+uv run --no-project python -c 'import secrets
+print("POSTGRES_PASSWORD=" + secrets.token_hex(24))
+print("JWT_SECRET=" + secrets.token_urlsafe(32))'
+```
+
+После `read` вводим пароль для входа в API и нажимаем Enter. Результат второй команды записываем в `AUTH_PASSWORD_HASH`.
+
+```sh
+read -rs AUTH_PASSWORD
+uv run --locked --isolated --only-group api python -m src.api.security "$AUTH_PASSWORD"
+unset AUTH_PASSWORD
+```
+
+</details>
+
+Запуск с моделью
+
+```sh
+docker compose up --build -d --wait
+```
+
+Или без модели
+
+```sh
+docker compose -f compose.yaml -f compose.light.yaml up --build -d --wait
+```
+
+### Первый ход
+
+В [стартовом лагере](http://localhost:8000/worlds/story_teller) Ринн и его отряд готовятся обследовать старую дорогу. Спросим командира, с какого участка начать.
+
+```sh
+curl -i http://localhost:8000/forward \
+  -H 'Content-Type: application/json' \
+  -d '{"world_id":"story_teller","scene_id":"camp","actor_id":"rinn","player_action":"I ask Ner where to start scouting the old road."}'
+```
+
+При первом ходе загружается модель. Ответ рассказчика будет в `narration`. В light тот же запрос вернёт `503`, но его будет видно в [статистике](http://localhost:8000/stats).
+
+[Статус сервиса](http://localhost:8000/health) и [описание модели](http://localhost:8000/info) доступны без авторизации.
+
+Историю можно посмотреть в [Swagger UI](http://localhost:8000/docs). В `POST /auth/token` вводим логин (по умолчанию `admin`) и пароль от API, копируем `access_token` в `Authorize` и вызываем `GET /history`.
+
 ## Цель проекта
 
 Сделать одиночную текстовую игру, в которой игрок описывает свои действия, а LLM ведёт всё происходящее вокруг: окружение, персонажей, события и последствия решений. Условно, игрок пишет свою историю поступками, а модель позволяет этой истории разворачиваться в живом мире.
@@ -144,29 +202,13 @@
 
 Для написания некоторой части проекта и проработки начальных сеттингов для последующего бенчмаркинга был использован генеративный ИИ. Команда осознает, что в данном случае оценка будет происходить строже, несет ответсвенность за корректность кода а так же будет проверена на понимание решения.
 
-## Запуск API в Docker
+## Технические подробности
 
-По умолчанию `docker build .` собирает образ с vLLM, а `docker compose up` запускает API с доступом к GPU и PostgreSQL 16. Для генерации нужны Linux x86-64, видеокарта NVIDIA и поддержка GPU в Docker. Без видеокарты используйте режим light. Все команды выполняются из корня проекта.
+### Сборка и кеш модели
 
-Перед первым запуском скопируйте `.env.example` в `.env`. В `POSTGRES_PASSWORD` укажите случайный пароль из 32 или более латинских букв и цифр. Если у вас уже есть том `pgdata`, используйте прежний пароль базы. Compose сам сформирует строку подключения `DATABASE_URL` для миграций и API.
+По умолчанию `docker build .` собирает образ с vLLM. В режиме light сборка получает `WITH_VLLM=0` и устанавливает только группу зависимостей `api`. Compose присваивает образам разные теги `:gpu` и `:light`.
 
-Для `JWT_SECRET` используйте случайную строку, например результат команды `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Задайте имя пользователя `AUTH_USERNAME` и заполните `AUTH_PASSWORD_HASH` по инструкции в шаблоне. Выберите одну команду запуска.
-
-```sh
-# С генерацией на GPU.
-docker compose up --build -d --wait
-
-# Без GPU и vLLM.
-docker compose -f compose.yaml -f compose.light.yaml up --build -d --wait
-```
-
-Для light сборка получает `WITH_VLLM=0` и устанавливает только группу `api`. Образы получают разные теги `:gpu` и `:light`.
-
-В режиме light можно проверить авторизацию, игровые миры, историю и статистику. Для корректного `POST /forward` API вернёт 503, для некорректного запроса — 422.
-
-### Генерация на GPU
-
-Модель загружается в видеопамять при первом ходе. До этого `GET /health` возвращает `llm_loaded=false`. Веса Hugging Face и кэши vLLM, CUDA и Triton сохраняются в томе `model_cache`, смонтированном в `/home/storyteller/.cache`.
+До загрузки модели `GET /health` возвращает `llm_loaded=false`. Веса Hugging Face и кеши vLLM, CUDA и Triton сохраняются в томе `model_cache`, смонтированном в `/home/storyteller/.cache`.
 
 Если нужен отдельный сборщик BuildKit, создайте его один раз. Для повторной сборки используйте тот же сборщик.
 
@@ -176,21 +218,13 @@ docker compose build --builder storyteller-gpu migrate api
 docker compose up --no-build -d --wait
 ```
 
-### Проверка API
+### Настройки и хранение данных
 
-По умолчанию документация API доступна в [Swagger UI](http://localhost:8000/docs). Порт сервиса можно изменить через переменную `API_PORT` в локальном файле `.env`. Пример настроек есть в `.env.example`.
-
-Первые два запроса позволяют проверить доступность сервиса и получить описание модели. Третий возвращает текущее состояние мира `story_teller`. В Windows PowerShell для этих запросов используется `curl.exe`.
-
-```sh
-curl http://localhost:8000/health
-curl http://localhost:8000/info
-curl http://localhost:8000/worlds/story_teller
-```
+Порт сервиса задаёт `API_PORT` в `.env`. В [быстром старте](#быстрый-старт) используется стандартный порт `8000`. Compose формирует `DATABASE_URL` для API и миграций из `POSTGRES_PASSWORD`. При ручном выборе пароля используйте не менее 32 латинских букв и цифр.
 
 Движок хранит каждый мир в отдельном файле SQLite в томе `worlds`, а историю запросов — в PostgreSQL в томе `pgdata`. При переключении между основным режимом и light в одном проекте данные сохраняются. Для `down`, `logs api` и `exec` используйте те же параметры Compose, что и при запуске. Команда `down` без `-v` сохраняет тома.
 
-Для получения токена отправьте JSON с полями `username` и `password` на `POST /auth/token`. Для сброса мира передайте токен в заголовке `Authorization: Bearer <токен>`.
+Для сброса мира через `POST /worlds/{world_id}/reset` передайте JWT в заголовке `Authorization: Bearer <токен>`.
 
 ### История запросов и статистика
 
@@ -200,14 +234,15 @@ curl http://localhost:8000/worlds/story_teller
 
 Публичный маршрут `GET /stats` возвращает число успешных и неуспешных запросов, их распределение по HTTP-статусам, среднее время обработки и квантили p50, p95 и p99. Поле `response_time_ms` учитывает все сохранённые запросы, включая ошибки. Время измеряется от входа в обработчик до записи в историю. Если история пуста, значение поля равно `null`.
 
-Для чтения и очистки истории нужен JWT. Подставьте токен, полученный через `POST /auth/token`, в переменную `TOKEN`. По умолчанию `GET /history` возвращает 20 последних записей. Можно выбрать мир с помощью `world_id`, задать размер страницы от 1 до 100 с помощью `limit` и пропустить первые `offset` записей.
+По умолчанию `GET /history` возвращает 20 последних записей. Можно выбрать мир с помощью `world_id`, задать размер страницы от 1 до 100 с помощью `limit` и пропустить первые `offset` записей.
+
+Чтобы проверить последнюю запись прямо в PostgreSQL, выполните команду после первого хода.
 
 ```sh
-curl http://localhost:8000/stats
-curl -H "Authorization: Bearer $TOKEN" "http://localhost:8000/history?world_id=story_teller&limit=5&offset=0"
+docker compose exec db psql -U storyteller -d storyteller -c "SELECT id, status_code, response_time_ms FROM prediction_history ORDER BY id DESC LIMIT 1;"
 ```
 
-Команда ниже удаляет историю запросов по всем мирам и обнуляет статистику. Состояние миров и игровые события сохраняются. В поле `deleted` сервис возвращает число удалённых записей.
+Чтобы очистить историю по всем мирам и обнулить статистику, передайте в `TOKEN` значение `access_token` из `POST /auth/token`. Состояние миров и игровые события сохранятся. В поле `deleted` сервис вернёт число удалённых записей.
 
 ```sh
 curl -X DELETE -H "Authorization: Bearer $TOKEN" http://localhost:8000/history
@@ -215,9 +250,9 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" http://localhost:8000/history
 
 ### Миграции PostgreSQL
 
-В обоих режимах Compose дожидается готовности PostgreSQL и запускает одноразовый сервис `migrate`. Он выполняет `alembic upgrade head` без GPU и vLLM. Только после успешного завершения `migrate` запускается API. Статус `Exited (0)` у контейнера миграций означает, что всё прошло успешно. Если миграция завершилась с ошибкой, посмотрите `docker compose logs migrate`.
+Одноразовый сервис `migrate` выполняет `alembic upgrade head` без GPU и vLLM. Статус `Exited (0)` означает, что миграции прошли успешно. При ошибке API не запустится. Подробности можно посмотреть в `docker compose logs migrate`.
 
-Первая миграция `0001` создаёт таблицу `prediction_history` в пустой базе. Если в старом томе `pgdata` таблицу ранее создал `create_all()`, а ревизия ещё не отмечена, запуск остановится. Перед переходом на Alembic сделайте резервную копию и сверьте схему с ревизией `0001`. Только при полном совпадении можно отметить её как применённую через `alembic stamp 0001`. Игровые миры остаются в SQLite.
+Первая миграция `0001` создаёт таблицу `prediction_history` в пустой базе. Если в старом томе `pgdata` таблицу ранее создал `create_all()`, а ревизия ещё не отмечена, запуск остановится. Перед переходом на Alembic сделайте резервную копию и сверьте схему с ревизией `0001`. Только при полном совпадении можно отметить её как применённую через `alembic stamp 0001`.
 
 Посмотреть текущую ревизию и сверить схему с моделями SQLAlchemy можно в запущенном контейнере.
 
@@ -240,12 +275,11 @@ uv run --locked alembic revision --autogenerate --rev-id 0002 -m "Описани
 uv run --locked --isolated --only-group api --only-group dev pytest -q tests/test_migrations.py
 ```
 
-### Проверка записи в PostgreSQL
+### Проверка кода API и игрового движка
 
-После успешной генерации в таблице появится запись со статусом 200, а в режиме light — со статусом 503.
+Ruff и mypy проверяют сервис, его зависимости в ядре проекта и тесты. Для этих команд видеокарта не нужна.
 
 ```sh
-curl -H "Content-Type: application/json" -d '{"world_id":"story_teller","scene_id":"camp","actor_id":"rinn","player_action":"Look around."}' http://localhost:8000/forward
-docker compose exec db psql -U storyteller -d storyteller -c "SELECT id, status_code, response_time_ms FROM prediction_history ORDER BY id DESC LIMIT 1;"
-curl http://localhost:8000/stats
+uv run --locked --isolated --only-group api --only-group dev ruff check src/api src/config.py src/engine src/runner.py src/inference.py tests
+uv run --locked --isolated --only-group api --only-group dev mypy src/api src/config.py src/engine src/runner.py src/inference.py tests
 ```

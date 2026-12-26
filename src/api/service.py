@@ -10,7 +10,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from statistics import fmean, quantiles
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import yaml
@@ -36,6 +36,9 @@ from .schemas import (
     WorldState,
 )
 
+if TYPE_CHECKING:
+    from vllm import LLM
+
 DEFAULT_CONFIG_PATH = Path(os.getenv("CONFIG_PATH", str(ROOT / "configs/project.yaml")))
 DEFAULT_WORLDS_DIR = Path(os.getenv("WORLDS_DIR", str(ROOT / "worlds")))
 
@@ -43,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 _llm_lock = threading.Lock()
 _generation_lock = threading.Lock()
-_llm: object | None = None
+_llm: LLM | None = None
 
 
 @lru_cache(maxsize=1)
@@ -63,7 +66,7 @@ def _engine_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
-def get_llm() -> object:
+def get_llm() -> LLM:
     global _llm
     with _llm_lock:
         if _llm is None:
