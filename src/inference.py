@@ -1,5 +1,7 @@
 """Загрузка модели и пакетная генерация через vLLM."""
 
+from typing import Any
+
 from vllm import LLM, SamplingParams
 from vllm.lora.request import LoRARequest
 from vllm.sampling_params import StructuredOutputsParams
@@ -7,11 +9,11 @@ from vllm.sampling_params import StructuredOutputsParams
 from src.config import ROOT
 
 
-def load_llm(settings: dict) -> LLM:
+def load_llm(settings: dict[str, Any]) -> LLM:
     return LLM(**settings)
 
 
-def adapter_request(model: dict) -> LoRARequest | None:
+def adapter_request(model: dict[str, Any]) -> LoRARequest | None:
     """Подключить сохранённый адаптер к запросу, не меняя базовую модель."""
     if not model.get("lora_path"):
         return None
@@ -21,11 +23,11 @@ def adapter_request(model: dict) -> LoRARequest | None:
 
 def generate_batch(
     llm: LLM,
-    conversations: list[list[dict]],
-    sampling: dict,
-    tools: list[dict] | None = None,
-    template_kwargs: dict | None = None,
-    schema: dict | None = None,
+    conversations: list[list[dict[str, Any]]],
+    sampling: dict[str, Any],
+    tools: list[dict[str, Any]] | None = None,
+    template_kwargs: dict[str, Any] | None = None,
+    schema: dict[str, Any] | None = None,
     lora_request: LoRARequest | None = None,
 ) -> list[list[str]]:
     options = dict(sampling)

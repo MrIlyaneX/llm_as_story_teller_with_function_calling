@@ -1,0 +1,64 @@
+"""Модуль отвечает за создание, чтение и сброс игровых миров в SQLite."""
+
+import threading
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from src.engine.store import init_world
+
+from ..exceptions import InvalidWorldId
+from .models import Entity, Event
+from .session import data_dir, world_engine
+
+_world_init_lock = threading.Lock()
+
+
+def _db_path_for(world_id: str) -> Path:
+    safe = world_id.replace("/", "__").replace("\\", "__")
+    if not safe or safe.startswith(".") or ".." in safe:
+        raise InvalidWorldId(f"Invalid world_id: {world_id!r}")
+    return data_dir() / f"{safe}.db"
+
+
+def ensure_world(
+    db: Session,
+    world_id: str,
+    entities: list[dict[str, Any]],
+    *,
+    reset: bool = False,
+) -> Path:
+    path = _db_path_for(world_id)
+    with _world_init_lock:
+        if reset or not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if reset:
+                path.unlink(missing_ok=True)
+            init_world(path, entities)
+    db.bind = world_engine(path)
+    return path
+
+
+def read_world_state(
+    db: Session,
+) -> tuple[int, list[tuple[str, str | None, str]], list[tuple[int, str, str]]]:
+    with db.begin():
+        db.connection().exec_driver_sql("BEGIN")
+        entities = [
+            (entity.id, entity.state.get("kind"), entity.description)
+            for entity in db.scalars(select(Entity).order_by(Entity.id))
+        ]
+        events = [
+            (event.id, event.scene_id, event.text)
+            for event in db.scalars(select(Event).order_by(Event.id))
+        ]
+    current = events[-1][0] if events else 0
+    return current, entities, events
+
+
+def entity_kinds(db: Session, scene_id: str, actor_id: str) -> dict[str, str | None]:
+    query = select(Entity.id, Entity.state).where(Entity.id.in_((scene_id, actor_id)))
+    with db.begin():
+        return {eid: state.get("kind") for eid, state in db.execute(query)}

@@ -1,0 +1,12 @@
+**
+!pyproject.toml
+!uv.lock
+!src/
+!src/**/*.py
+!src/api/db/migrations/script.py.mako
+!configs/
+!configs/**/*.yaml
+!worlds/
+!worlds/**/*.yaml
+**/.env*
+**/__pycache__/
