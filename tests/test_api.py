@@ -6,9 +6,11 @@ from pathlib import Path
 
 import jwt
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from src.api import security as security_module
-from src.api.schemas import ForwardResponse, TechnicalCounters
+from src.api.schemas import ForwardRequest, ForwardResponse, TechnicalCounters
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_USERNAME = os.environ.get("AUTH_USERNAME", "testuser")
@@ -16,7 +18,7 @@ TEST_PASSWORD = "testpassword"
 STORY_TELLER_SETTING = ROOT / "worlds" / "story_teller" / "setting.yaml"
 
 
-def test_info_returns_service_description(client):
+def test_info_returns_service_description(client: TestClient) -> None:
     response = client.get("/info")
     assert response.status_code == 200
 
@@ -31,10 +33,12 @@ def test_info_returns_service_description(client):
     assert "/auth/token" in data["endpoints"]
 
 
-def test_forward_returns_expected_response(client, monkeypatch):
-    captured: dict = {}
+def test_forward_returns_expected_response(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, ForwardRequest] = {}
 
-    def fake_run_forward(req, *args, **kwargs):
+    def fake_run_forward(req: ForwardRequest, db: Session) -> ForwardResponse:
         captured["req"] = req
         return ForwardResponse(
             turn_id="test-turn-1",
@@ -85,7 +89,8 @@ def test_forward_returns_expected_response(client, monkeypatch):
     assert "req" in captured
     assert captured["req"].player_action == "I look around the camp."
 
-def test_forward_missing_fields_returns_422(client):
+
+def test_forward_missing_fields_returns_422(client: TestClient) -> None:
     response = client.post(
         "/forward",
         json={"world_id": "story_teller", "scene_id": "camp"},
@@ -93,7 +98,7 @@ def test_forward_missing_fields_returns_422(client):
     assert response.status_code == 422
 
 
-def test_forward_extra_field_returns_422(client):
+def test_forward_extra_field_returns_422(client: TestClient) -> None:
     response = client.post(
         "/forward",
         json={
@@ -107,7 +112,7 @@ def test_forward_extra_field_returns_422(client):
     assert response.status_code == 422
 
 
-def test_forward_empty_player_action_returns_422(client):
+def test_forward_empty_player_action_returns_422(client: TestClient) -> None:
     response = client.post(
         "/forward",
         json={
@@ -120,20 +125,21 @@ def test_forward_empty_player_action_returns_422(client):
     assert response.status_code == 422
 
 
-def test_token_request_validation_returns_422(client):
+def test_token_request_validation_returns_422(client: TestClient) -> None:
     response = client.post(
         "/auth/token",
         json={"username": "", "password": ""},
     )
     assert response.status_code == 422
 
-def test_protected_route_without_token_returns_401(client):
+
+def test_protected_route_without_token_returns_401(client: TestClient) -> None:
     response = client.post("/worlds/story_teller/reset")
     assert response.status_code == 401
     assert response.headers.get("www-authenticate", "").lower().startswith("bearer")
 
 
-def test_protected_route_with_invalid_token_returns_401(client):
+def test_protected_route_with_invalid_token_returns_401(client: TestClient) -> None:
     response = client.post(
         "/worlds/story_teller/reset",
         headers={"Authorization": "Bearer not-a-real-token"},
@@ -141,7 +147,7 @@ def test_protected_route_with_invalid_token_returns_401(client):
     assert response.status_code == 401
 
 
-def test_protected_route_with_wrong_scheme_returns_401(client):
+def test_protected_route_with_wrong_scheme_returns_401(client: TestClient) -> None:
     response = client.post(
         "/worlds/story_teller/reset",
         headers={"Authorization": "Basic dXNlcjpwYXNz"},
@@ -149,7 +155,7 @@ def test_protected_route_with_wrong_scheme_returns_401(client):
     assert response.status_code == 401
 
 
-def test_protected_route_with_expired_token_returns_401(client):
+def test_protected_route_with_expired_token_returns_401(client: TestClient) -> None:
     now = datetime.now(timezone.utc)
     expired = jwt.encode(
         {
@@ -167,7 +173,10 @@ def test_protected_route_with_expired_token_returns_401(client):
     assert response.status_code == 401
     assert response.json()["detail"] == "Token expired"
 
-def test_auth_token_issues_jwt_and_protected_route_accepts_it(client):
+
+def test_auth_token_issues_jwt_and_protected_route_accepts_it(
+    client: TestClient,
+) -> None:
     bad = client.post(
         "/auth/token",
         json={"username": TEST_USERNAME, "password": "wrong-password"},
@@ -204,7 +213,7 @@ def test_auth_token_issues_jwt_and_protected_route_accepts_it(client):
     not STORY_TELLER_SETTING.exists(),
     reason="worlds/story_teller/setting.yaml not found",
 )
-def test_reset_uses_isolated_data_dir(client):
+def test_reset_uses_isolated_data_dir(client: TestClient) -> None:
     """Проверяем, что reset работает с временным DATA_DIR, а не с реальным."""
     token = client.post(
         "/auth/token",
