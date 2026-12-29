@@ -1,0 +1,21 @@
+human:
+  hp:
+    description: The Health
+    value: 100.0
+  mana:
+    description: Mana
+    value: 100.0
+    min_value: 0.0
+  stamina:
+    description: Stamina
+    value: 100.0
+    min_value: 0.0
+  agility:
+    description: Agility
+    value: 10
+  strength:
+    description: Strength
+    value: 10
+  intelligence:
+    description: Intelligence
+    value: 10
