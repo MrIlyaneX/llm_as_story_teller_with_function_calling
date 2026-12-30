@@ -1,6 +1,7 @@
-"""Локальный ридер мира и журнала прохождения"""
+"""Игра через API и просмотр сохраненных партий"""
 
 import argparse
+import os
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -12,8 +13,10 @@ from src.config import ROOT, load_config
 from src.engine_v2 import EventLog, WorldState
 from src.engine_v2.events import Event
 from src.engine_v2.session import Attempt
+from src.engine_v2.storage.run_file import RunFile
 from src.engine_v2.world.actor_models import Ownership
 from src.engine_v2.world.location_models import Placement, PlacementChange
+from src.ui.live import GameAPI, render_chat, render_history, select_game
 from src.ui.run_io import read_run
 
 GRAPH_LIMIT = 32
@@ -106,12 +109,6 @@ def event_text(world: WorldState, event: Event, attempt: Attempt | None) -> str:
             *changes,
         ]
     )
-
-
-def render_game() -> None:
-    with st.container(height=300, border=True):
-        st.caption("Здесь появятся реплики игрока и ответы мира")
-    st.chat_input("Ввод появится после подключения игрового цикла", disabled=True)
 
 
 def reset_reader() -> None:
@@ -526,7 +523,7 @@ def render_graph(
         st.caption("Попыток пока нет")
     else:
         show_failed = st.checkbox("Показывать неудачные", value=True, key="show_failed")
-        st.table(
+        st.dataframe(
             [
                 {
                     "attempt_id": attempt.id,
@@ -544,17 +541,14 @@ def render_graph(
                 }
                 for attempt in attempts
                 if show_failed or attempt.ok
-            ]
+            ],
+            height=210,
+            hide_index=True,
         )
 
 
-def main(config: Path, run_file: Path | None) -> None:
-    st.set_page_config(
-        page_title="Игра с LLM", layout="wide", initial_sidebar_state="collapsed"
-    )
-    st.title("Игра с LLM")
+def offline(settings: dict[str, Any], run_file: Path | None) -> None:
     try:
-        settings = load_config(ROOT / config)
         directory = (
             settings.get("trajectories_dir") if isinstance(settings, dict) else None
         )
@@ -612,17 +606,51 @@ def main(config: Path, run_file: Path | None) -> None:
         st.text(str(error))
         return
 
-    debug_tab = "**Состояние мира - дебаг**"
-    game_tab, graph_tab = st.tabs(["Игра", debug_tab], default=debug_tab)
-    with game_tab:
-        render_game()
-    with graph_tab:
-        render_graph(log, attempts, compact, source[0])
+    render_graph(log, attempts, compact, source[0])
+
+
+def main(config: Path, run_file: Path | None, local: bool = False) -> None:
+    st.set_page_config(
+        page_title="Живая книга", layout="wide", initial_sidebar_state="collapsed"
+    )
+    st.title("Живая книга")
+    settings = load_config(ROOT / config)
+    if local or run_file is not None:
+        offline(settings, run_file)
+        return
+
+    api = GameAPI(
+        os.getenv("API_URL") or settings["api_url"],
+        st.session_state.get("token", ""),
+        settings["timeout"],
+    )
+    game = select_game(api, settings.get("world_names", {}))
+    session = RunFile.model_validate(game["run"]).restore()
+    end = len(session.log.events)
+    if st.session_state.get("reader_source") != game["id"]:
+        reset_reader()
+        st.session_state.reader_source = game["id"]
+        st.session_state.reader_step = end
+    elif st.session_state.get("reader_step") == st.session_state.get("reader_end"):
+        st.session_state.reader_step = end
+    st.session_state.reader_end = end
+
+    chat, graph, history = st.tabs(
+        ["Игра", "Состояние мира - дебаг", "История LLM"], key="view", on_change="rerun"
+    )
+    with chat:
+        render_chat(api, game, session.game.state)
+    with graph:
+        compact = st.sidebar.checkbox("Компактный режим")
+        render_graph(session.log, session.trace, compact, game["id"])
+    with history:
+        render_history(api, game)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/ui.yaml"))
     parser.add_argument("--run-file", type=Path)
+    parser.add_argument("--offline", action="store_true")
     options = parser.parse_args()
-    main(options.config, options.run_file)
+    main(options.config, options.run_file, options.offline)

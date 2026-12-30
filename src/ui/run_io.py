@@ -21,18 +21,5 @@ def read_run(data: bytes) -> tuple[WorldState, EventLog, tuple[Attempt, ...] | N
                     attempt.setdefault("id", index)
         run = RunFile.model_validate(payload)
 
-    log = EventLog(run.initial)
-    current = run.initial.model_copy(deep=True)
-    for event in run.events:
-        if not event.participants:
-            raise ValueError(f"У события {event.id} нет действующего лица")
-        for actor in event.participants:
-            current.get_actor(actor)
-        current.get_location(event.location_id)
-        rebuilt = log.record(
-            event.kind, event.location_id, event.participants[0], event.changes
-        )
-        if rebuilt != event:
-            raise ValueError(f"Событие {event.id} не соответствует формату EventLog")
-        event.apply(current)
-    return current, log, run.trace
+    session = run.restore()
+    return session.game.state, session.log, run.trace

@@ -8,5 +8,6 @@
 !configs/**/*.yaml
 !worlds/
 !worlds/**/*.yaml
+!worlds/engine_v2/trajectories/tavern.json
 **/.env*
 **/__pycache__/

@@ -32,8 +32,10 @@ class InferenceDisabled(ApiError):
 
     status_code = 503
 
-    def __init__(self) -> None:
-        super().__init__("Inference disabled. Use compose.yaml on a GPU host.")
+    def __init__(
+        self, detail: str = "Inference disabled. Use compose.yaml on a GPU host."
+    ) -> None:
+        super().__init__(detail)
 
 
 class AuthConfigError(RuntimeError):

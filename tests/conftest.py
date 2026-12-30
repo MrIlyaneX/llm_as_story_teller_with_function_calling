@@ -16,6 +16,7 @@ os.environ["JWT_EXPIRE_MINUTES"] = "60"
 os.environ["AUTH_USERNAME"] = "testuser"
 os.environ["AUTH_PASSWORD_HASH"] = "placeholder"
 os.environ["DATA_DIR"] = _tmp_data
+os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_data}/history.sqlite3"
 os.environ["WORLDS_DIR"] = str(ROOT / "worlds")
 os.environ["CONFIG_PATH"] = str(ROOT / "configs" / "project.yaml")
 os.environ["MOCK_LLM"] = "1"

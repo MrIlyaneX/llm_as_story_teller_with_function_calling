@@ -32,6 +32,7 @@ services:
     build: .
     gpus: all
     shm_size: 2gb
+    stop_grace_period: 150s
     depends_on:
       db:
         condition: service_healthy
@@ -49,6 +50,24 @@ services:
       - model_cache:/home/storyteller/.cache
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  ui:
+    build:
+      context: .
+      target: ui
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${UI_PORT:-8501}:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5

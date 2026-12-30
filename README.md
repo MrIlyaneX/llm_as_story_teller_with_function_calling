@@ -10,7 +10,7 @@
 
 ## Быстрый старт
 
-Для генерации нужны Linux x86-64 и доступ к видеокарте NVIDIA из Docker. Без GPU можно поднять API и PostgreSQL в режиме `light`.
+Для генерации нужны Linux x86-64 и доступ к видеокарте NVIDIA из Docker. Без GPU можно запустить API, PostgreSQL и Streamlit в режиме `light`.
 
 ### Запуск API в Docker
 
@@ -50,21 +50,17 @@ docker compose up --build -d --wait
 docker compose -f compose.yaml -f compose.light.yaml up --build -d --wait
 ```
 
-### Первый ход
+### Интерфейс
 
-В [стартовом лагере](http://localhost:8000/worlds/story_teller) Ринн и его отряд готовятся обследовать старую дорогу. Спросим командира, с какого участка начать.
+Открываем [UI](http://127.0.0.1:8501), входим под пользователем из `.env` и создаем партию. В режиме `light` можно создавать и смотреть партии без генерации
+
+Для добавления пользователя:
 
 ```sh
-curl -i http://localhost:8000/forward \
-  -H 'Content-Type: application/json' \
-  -d '{"world_id":"story_teller","scene_id":"camp","actor_id":"rinn","player_action":"I ask Ner where to start scouting the old road."}'
+docker compose exec api python -m src.api.security --add-user alice
 ```
 
-При первом ходе загружается модель. Ответ рассказчика будет в `narration`. В light тот же запрос вернёт `503`, но его будет видно в [статистике](http://localhost:8000/stats).
-
-[Статус сервиса](http://localhost:8000/health) и [описание модели](http://localhost:8000/info) доступны без авторизации.
-
-Историю можно посмотреть в [Swagger UI](http://localhost:8000/docs). В `POST /auth/token` вводим логин (по умолчанию `admin`) и пароль от API, копируем `access_token` в `Authorize` и вызываем `GET /history`.
+[Swagger](http://127.0.0.1:8000/docs) | [UI](src/ui/README.md) | [Harness](src/harness/README.md)
 
 ## Цель проекта
 
@@ -214,19 +210,21 @@ curl -i http://localhost:8000/forward \
 
 ```sh
 docker buildx create --name storyteller-gpu --driver docker-container --driver-opt default-load=true --bootstrap
-docker compose build --builder storyteller-gpu migrate api
+docker compose build --builder storyteller-gpu migrate api ui
 docker compose up --no-build -d --wait
 ```
 
 ### Настройки и хранение данных
 
-Порт сервиса задаёт `API_PORT` в `.env`. В [быстром старте](#быстрый-старт) используется стандартный порт `8000`. Compose формирует `DATABASE_URL` для API и миграций из `POSTGRES_PASSWORD`. При ручном выборе пароля используйте не менее 32 латинских букв и цифр.
+Порты API и UI задаются в `.env` (`API_PORT`, `UI_PORT`). Модель, начальное состояние мира и параметры генерации задаются в [configs/harness.yaml](configs/harness.yaml)
 
-Движок хранит каждый мир в отдельном файле SQLite в томе `worlds`, а историю запросов — в PostgreSQL в томе `pgdata`. При переключении между основным режимом и light в одном проекте данные сохраняются. Для `down`, `logs api` и `exec` используйте те же параметры Compose, что и при запуске. Команда `down` без `-v` сохраняет тома.
+Для всех партий используется один сервер модели. Состояние каждой партии и история запросов хранятся отдельно в PostgreSQL (`pgdata`). При запуске вне Compose без `DATABASE_URL` используется SQLite
 
-Для сброса мира через `POST /worlds/{world_id}/reset` передайте JWT в заголовке `Authorization: Bearer <токен>`.
+Партия сохраняется после каждого хода: начальное состояние, изменения мира, попытки действий и история модели. `docker compose down` без `-v` сохраняет данные
 
-### История запросов и статистика
+### История запросов и статистика первого API
+
+Маршруты `/worlds`, `/forward`, `/history` и `/stats` оставлены для совместимости с первым движком. Новый игровой цикл работает через `/sessions`. При запуске нового сервера модели и в режиме `light` маршрут `/forward` отключен
 
 После обработки каждого запроса к `POST /forward` сервис сохраняет его содержимое, ответ, HTTP-статус и время обработки в таблице `prediction_history`. Если запрос не прошёл валидацию и API вернул код 422, запись не создаётся. При внутренней ошибке сохраняется код 500 без текста исключения.
 
@@ -236,7 +234,7 @@ docker compose up --no-build -d --wait
 
 По умолчанию `GET /history` возвращает 20 последних записей. Можно выбрать мир с помощью `world_id`, задать размер страницы от 1 до 100 с помощью `limit` и пропустить первые `offset` записей.
 
-Чтобы проверить последнюю запись прямо в PostgreSQL, выполните команду после первого хода.
+Последний запрос к старому маршруту можно посмотреть в PostgreSQL.
 
 ```sh
 docker compose exec db psql -U storyteller -d storyteller -c "SELECT id, status_code, response_time_ms FROM prediction_history ORDER BY id DESC LIMIT 1;"
@@ -252,6 +250,7 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" http://localhost:8000/history
 
 Одноразовый сервис `migrate` выполняет `alembic upgrade head` без GPU и vLLM. Статус `Exited (0)` означает, что миграции прошли успешно. При ошибке API не запустится. Подробности можно посмотреть в `docker compose logs migrate`.
 
+Миграция `0002` добавляет `users` и `game_sessions`, сохраняя `prediction_history`.
 Первая миграция `0001` создаёт таблицу `prediction_history` в пустой базе. Если в старом томе `pgdata` таблицу ранее создал `create_all()`, а ревизия ещё не отмечена, запуск остановится. Перед переходом на Alembic сделайте резервную копию и сверьте схему с ревизией `0001`. Только при полном совпадении можно отметить её как применённую через `alembic stamp 0001`.
 
 Посмотреть текущую ревизию и сверить схему с моделями SQLAlchemy можно в запущенном контейнере.
@@ -266,20 +265,26 @@ docker compose exec api alembic check
 Настройки Alembic находятся в `pyproject.toml`, миграции — в [src/api/db/migrations](src/api/db/migrations). При изменении моделей истории создайте следующую ревизию, проверьте сгенерированный код и добавьте файл миграции в Git вместе с изменениями моделей.
 
 ```sh
-uv run --locked alembic revision --autogenerate --rev-id 0002 -m "Описание изменения"
+uv run --locked alembic revision --autogenerate --rev-id 0003 -m "Описание изменения"
 ```
 
 Тест миграций создаёт временную базу SQLite, применяет все ревизии, откатывает их до `base` и применяет снова. В конце он сверяет схему с моделями SQLAlchemy. Docker для этой проверки не нужен.
 
 ```sh
-uv run --locked --isolated --only-group api --only-group dev pytest -q tests/test_migrations.py
+uv run --locked --isolated --only-group api --only-group dev --with httpx pytest -q tests/test_migrations.py
 ```
 
 ### Проверка кода API и игрового движка
 
-Ruff и mypy проверяют сервис, его зависимости в ядре проекта и тесты. Для этих команд видеокарта не нужна.
+Тесты API, движка, харнеса и UI можно запустить без GPU
 
 ```sh
-uv run --locked --isolated --only-group api --only-group dev ruff check src/api src/config.py src/engine src/runner.py src/inference.py tests
-uv run --locked --isolated --only-group api --only-group dev mypy src/api src/config.py src/engine src/runner.py src/inference.py tests
+uv run --isolated --only-group api --only-group ui --only-group dev --with httpx python -m pytest -q
+```
+
+Проверки стиля и типов для сервиса и игрового цикла
+
+```sh
+uv run --locked --isolated --only-group api --only-group ui --only-group dev --with httpx ruff check src/api src/ui src/engine_v2 src/harness tests/test_sessions.py tests/test_game_ui.py
+uv run --locked --isolated --only-group api --only-group ui --only-group dev --with httpx mypy src/api src/ui src/engine_v2 src/harness tests/test_sessions.py tests/test_game_ui.py
 ```

@@ -1,15 +1,24 @@
-"""FastAPI-приложение: публичный API поверх src.runner и src.engine.store."""
+"""Игровые партии и совместимость с первым API"""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from multiprocessing import set_start_method
+from typing import Any
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+
+from src.config import ROOT, load_config
+from src.engine_v2.storage.run_file import RunFile
+from src.harness.parsers import parse_lfm3, parse_qwen
+from src.harness.server import ModelServer
 
 from .db.session import DbSession, HistorySession, create_history_engine
 from .exceptions import ApiError, InferenceDisabled, Unauthorized
@@ -31,22 +40,24 @@ from .schemas import (
 from .security import (
     JWT_EXPIRE_MINUTES,
     authenticate_user,
+    bootstrap_admin,
     create_access_token,
-    get_current_user,
-    validate_auth_config,
+    get_admin,
 )
 from .service import (
     clear_history,
-    get_config,
     list_world_definitions,
-    llm_loaded,
-    model_info,
     prediction_history,
     prediction_stats,
     record_prediction,
     run_forward,
     world_state,
 )
+from .sessions import router as games_router
+
+GPU_ENABLED = os.getenv("ENABLE_INFERENCE", "0") == "1" and os.getenv("MOCK_LLM") != "1"
+if GPU_ENABLED:
+    from src.harness.vllm_model import VLLMModel
 
 SERVICE_VERSION = os.getenv("SERVICE_VERSION", "0.1.0")
 SERVICE_NAME = "LLM Game Master API"
@@ -64,26 +75,58 @@ WORLD_NOT_FOUND = {
 }
 
 
+def harness_settings() -> dict[str, Any]:
+    return load_config(ROOT / os.getenv("HARNESS_CONFIG", "configs/harness.yaml"))
+
+
+def create_model_server(cfg: dict[str, Any]) -> ModelServer | None:
+    if not GPU_ENABLED:
+        return None
+    set_start_method("spawn", force=True)
+    name = cfg["model"]
+    parser = {"qwen": parse_qwen, "lfm3": parse_lfm3}[name]
+    model = VLLMModel(cfg["models"][name], **cfg["engine"])
+    return ModelServer(model, parser)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # При сборке образа Docker модуль импортируется без секретов.
-    # Поэтому проверяем их наличие при запуске приложения.
-    validate_auth_config()
     engine = create_history_engine()
-    app.state.history_engine = engine
+    state = app.state
+    state.history_engine = engine
+    state.games = {}
+    state.model_server = None
     try:
+        bootstrap_admin(engine)
+        cfg = harness_settings()
+        state.harness_config = cfg
+        source = RunFile.model_validate_json((ROOT / cfg["world"]).read_bytes())
+        source.initial.get_actor(cfg["actor_id"])
+        state.start_run = RunFile(initial=source.initial, trace=())
+        server = create_model_server(cfg)
+        if server is not None:
+            server.start()
+            state.model_server = server
         yield
     finally:
-        engine.dispose()
+        try:
+            tasks = [
+                game.task for game in state.games.values() if game.task is not None
+            ]
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if state.model_server is not None:
+                await asyncio.to_thread(state.model_server.stop)
+        finally:
+            engine.dispose()
 
 
 app = FastAPI(
     title=SERVICE_NAME,
     version=SERVICE_VERSION,
     description=(
-        "Интерактивная текстовая игра с LLM-мастером. Мир хранится в SQLite "
-        "(src/engine/store.py), начальное состояние создаётся из YAML в worlds/. "
-        "Основной сценарий — POST /forward."
+        "Интерактивная текстовая игра с LLM-мастером. "
+        "Партии через /sessions. Вход по JWT через /auth/token."
     ),
     lifespan=lifespan,
     responses={
@@ -97,6 +140,10 @@ app = FastAPI(
             },
         },
     },
+)
+
+app.include_router(
+    games_router, responses={401: JWT_REQUIRED, 404: {"model": ErrorResponse}}
 )
 
 app.add_middleware(
@@ -116,50 +163,76 @@ async def handle_api_error(_request: Request, error: ApiError) -> JSONResponse:
     )
 
 
+@app.exception_handler(SQLAlchemyError)
+async def database_error(_request: Request, _error: SQLAlchemyError) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": "База данных недоступна"})
+
+
 @app.get("/health", response_model=HealthResponse, tags=["system"])
 def health() -> HealthResponse:
+    server = getattr(app.state, "model_server", None)
     return HealthResponse(
         status="ok",
-        llm_loaded=llm_loaded(),
+        llm_loaded=bool(server is not None and server.ready),
         worlds_available=len(list_world_definitions()),
     )
 
 
 @app.get("/info", response_model=ServiceInfo, tags=["system"])
 def info() -> ServiceInfo:
-    cfg = get_config()
     return ServiceInfo(
         service=SERVICE_NAME,
         version=SERVICE_VERSION,
-        description=(
-            "Interactive text RPG with an LLM game master. Мастер читает и "
-            "пишет память мира через function calling (read_world / record_event) "
-            "и возвращает нарратив для игрока."
-        ),
+        description="Игровые партии через /sessions. История модели доступна в trace.",
         capabilities=[
+            "GET и POST /sessions — список и создание партий",
+            "POST /sessions/{game_id}/turns — начало хода",
+            "GET /sessions/{game_id}/trace — шаги модели и результаты движка",
             "POST /auth/token — выдача JWT по логину и паролю",
             "GET  /worlds — список определений миров (setting + scenarios)",
             "GET  /worlds/{world_id} — состояние мира (сущности, события, версия)",
-            "POST /worlds/{world_id}/reset — пересоздать мир из YAML (требует JWT)",
-            "POST /forward — один ход мастера",
+            "POST /worlds/{world_id}/reset — сброс мира (администратор)",
+            "POST /forward — совместимость с первым движком",
             "GET  /stats — статистика вызовов /forward",
-            "GET  /history — история запросов и ответов (требуется JWT)",
-            "DELETE /history — очистка истории запросов (требуется JWT)",
-            "GET  /models — сведения о базовой модели и LoRA-адаптере",
+            "GET  /history — история первого API (администратор)",
+            "DELETE /history — очистка истории первого API (администратор)",
+            "GET  /models — модель для игровых партий",
             "GET  /docs — Swagger UI",
         ],
-        models=[model_info(cfg)],
+        models=models(),
         endpoints=[
-            "/health", "/info", "/auth/token", "/models",
-            "/worlds", "/worlds/{world_id}", "/worlds/{world_id}/reset",
-            "/forward", "/stats", "/history", "/docs", "/openapi.json",
+            "/sessions",
+            "/sessions/{game_id}",
+            "/sessions/{game_id}/turns",
+            "/sessions/{game_id}/trace",
+            "/health",
+            "/info",
+            "/auth/token",
+            "/models",
+            "/worlds",
+            "/worlds/{world_id}",
+            "/worlds/{world_id}/reset",
+            "/forward",
+            "/stats",
+            "/history",
+            "/docs",
+            "/openapi.json",
         ],
     )
 
 
 @app.get("/models", response_model=list[ModelInfo], tags=["system"])
 def models() -> list[ModelInfo]:
-    return [model_info(get_config())]
+    cfg = getattr(app.state, "harness_config", None) or harness_settings()
+    name = cfg["model"]
+    return [
+        ModelInfo(
+            name=name,
+            base_model=cfg["models"][name],
+            max_model_len=cfg["engine"]["max_model_len"],
+            tools_in_system=True,
+        )
+    ]
 
 
 @app.post(
@@ -169,8 +242,8 @@ def models() -> list[ModelInfo]:
     summary="Получить JWT по логину и паролю",
     responses={401: {**JWT_REQUIRED, "description": "Неверное имя или пароль."}},
 )
-def login(req: TokenRequest) -> TokenResponse:
-    if not authenticate_user(req.username, req.password):
+def login(req: TokenRequest, db: HistorySession) -> TokenResponse:
+    if not authenticate_user(db, req.username, req.password):
         raise Unauthorized("Invalid username or password")
     return TokenResponse(
         access_token=create_access_token(req.username),
@@ -204,7 +277,7 @@ def world(world_id: str, db: DbSession) -> WorldState:
 def world_reset(
     world_id: str,
     db: DbSession,
-    _user: str = Depends(get_current_user),
+    _user: str = Depends(get_admin),
 ) -> WorldState:
     return world_state(world_id, db, reset=True)
 
@@ -224,13 +297,15 @@ def world_reset(
     },
 )
 def forward(
-    req: ForwardRequest, db: DbSession, history_db: HistorySession
+    req: ForwardRequest, db: DbSession, history_db: HistorySession, request: Request
 ) -> ForwardResponse:
     started = time.perf_counter()
     status_code = 500
     response: ForwardResponse | ErrorResponse | None = None
     try:
-        if os.getenv("ENABLE_INFERENCE", "1") == "0":
+        if request.app.state.model_server is not None:
+            raise InferenceDisabled("Use /sessions for the active model.")
+        if os.getenv("ENABLE_INFERENCE", "0") != "1":
             raise InferenceDisabled()
         response = run_forward(req, db)
         status_code = 200
@@ -268,7 +343,7 @@ def stats(db: HistorySession) -> StatsResponse:
 )
 def get_history(
     db: HistorySession,
-    _user: str = Depends(get_current_user),
+    _user: str = Depends(get_admin),
     world_id: str | None = Query(default=None, min_length=1, max_length=128),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -285,6 +360,6 @@ def get_history(
     responses={401: JWT_REQUIRED},
 )
 def delete_history(
-    db: HistorySession, _user: str = Depends(get_current_user)
+    db: HistorySession, _user: str = Depends(get_admin)
 ) -> HistoryDeleted:
     return clear_history(db)

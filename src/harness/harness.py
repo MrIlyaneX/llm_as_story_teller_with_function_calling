@@ -1,13 +1,14 @@
 """Обработка реплик от имени выбранного актора"""
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import monotonic, monotonic_ns
 from typing import Any
 
-from src.engine_v2 import ActionResult, GameSession
+from src.engine_v2 import GameSession
 
-from .context import build_actor_context
+from .context import build_actor_context, tool_feedback
 from .parsers import Reply
 from .server import ModelServer, Request
 from .tool_executor import Step, execute_tool
@@ -34,7 +35,13 @@ class Harness:
     _lock: asyncio.Lock = field(init=False, default_factory=asyncio.Lock)
     _tools: list[dict[str, Any]] = field(init=False, default_factory=tool_schemas)
 
-    async def handle(self, message: str, *, actor_id: int) -> Turn:
+    async def handle(
+        self,
+        message: str,
+        *,
+        actor_id: int,
+        on_step: Callable[[Step], None] | None = None,
+    ) -> Turn:
         """Следующая реплика увидит состояние после завершения предыдущей"""
         async with self._lock:
             deadline = monotonic() + self.timeout
@@ -64,9 +71,14 @@ class Harness:
 
                 step = execute_tool(self.session, actor_id, request, answer)
                 steps.append(step)
+                if on_step is not None:
+                    on_step(step)
                 reply = step.reply
                 if step.result is not None:
-                    history.extend(_feedback(request.request_id, reply, step.result))
+                    content = tool_feedback(
+                        self.session.game.state, actor_id, step.result
+                    )
+                    history.extend(_feedback(request.request_id, reply, content))
                     correction = ""
                     continue
 
@@ -95,9 +107,7 @@ class Harness:
         )
 
 
-def _feedback(
-    request_id: str, reply: Reply, result: ActionResult
-) -> list[dict[str, Any]]:
+def _feedback(request_id: str, reply: Reply, content: str) -> list[dict[str, Any]]:
     """Связать предложение модели с фактическим ответом движка"""
     (call,) = reply.tool_calls
     return [
@@ -110,6 +120,6 @@ def _feedback(
             "role": "tool",
             "name": call["name"],
             "tool_call_id": request_id,
-            "content": result.model_dump_json(exclude={"changes"}, exclude_none=True),
+            "content": content,
         },
     ]

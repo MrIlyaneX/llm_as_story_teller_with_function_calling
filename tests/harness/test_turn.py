@@ -57,17 +57,65 @@ def test_yard_reveals_the_well(session: GameSession) -> None:
     )
     first, after_move, after_look = turn.steps
     assert "Колодец" not in first.request.messages[0]["content"]
-    assert "Колодец 7" in after_move.request.messages[0]["content"]
+    assert "Колодец [7]" in after_move.request.messages[0]["content"]
     assert "Нер" not in after_move.request.messages[0]["content"]
     assistant, tool = after_move.request.messages[-2:]
     assert assistant["role"] == "assistant" and tool["role"] == "tool"
     assert assistant["tool_calls"][0]["id"] == tool["tool_call_id"]
     assert json.loads(tool["content"]) == {"ok": True, "data": {"path": [1, 2]}}
     assert after_look.request.messages[-1]["name"] == "inspect"
-    assert "Каменный" in after_look.request.messages[-1]["content"]
+    well = json.loads(after_look.request.messages[-1]["content"])["data"]
+    assert well["type"] == "предмет" and well["description"] == "Каменный"
     assert session.game.state.location_of(3) == session.game.state.locations[2]
     assert len(session.trace) == 2 and len(session.log.events) == 1
     assert turn.stop == "text"
+
+
+def test_look_around_keeps_observer_separate(session: GameSession) -> None:
+    turn = play(
+        session,
+        "Выйду во двор и осмотрюсь.",
+        call("move", destination_id=2),
+        call("inspect"),
+        "Ты видишь колодец у конюшни.",
+    )
+    initial, look, answer = turn.steps
+    hall = initial.request.messages[0]["content"]
+    assert "Действующее лицо: Ринн [3]" in hall
+    assert "Положение персонажа: у окна" in hall
+    assert "Персонажи: Нер [9] (у двери)" in hall
+    assert "Предметы: Лютня [4] (на скамье)" in hall
+    assert "Выходы: Двор [2]" in hall
+    assert "Колодец у конюшни" in look.request.messages[0]["content"]
+
+    yard = json.loads(answer.request.messages[-1]["content"])["data"]
+    assert yard["type"] == "локация" and yard["observer"] == "Ринн"
+    assert yard["visible_in_location"] == {"Предметы": {"7": "Колодец"}}
+    assert "contents" not in yard
+    assert look.result and isinstance(look.result.data, Inspection)
+    assert look.result.data.contents == {3: "Ринн", 7: "Колодец"}
+
+
+def test_foreign_bag_hides_its_contents(session: GameSession) -> None:
+    state = session.game.state
+    state.place(5, 1, "у окна")
+    turn = play(
+        session,
+        "Осмотрюсь и загляну в рюкзак у окна.",
+        call("inspect"),
+        call("inspect", target_id=5),
+        "Ты видишь кожаный рюкзак.",
+        actor=9,
+    )
+    room, bag, answer = turn.steps
+    context = room.request.messages[0]["content"]
+    assert "Действующее лицо: Нер [9]" in context
+    assert "Контейнеры: Рюкзак [5] (у окна)" in context
+    visible = json.loads(bag.request.messages[-1]["content"])["data"]
+    assert visible["visible_in_location"]["Персонажи"] == {"3": "Ринн"}
+    assert all("Кошель" not in msg["content"] for msg in answer.request.messages)
+    assert "contents" not in json.loads(answer.request.messages[-1]["content"])["data"]
+    assert not session.log.events
 
 
 def test_put_lute_in_pack(session: GameSession) -> None:
@@ -80,9 +128,12 @@ def test_put_lute_in_pack(session: GameSession) -> None:
         "[]",
     )
     first = turn.steps[0]
-    assert "Кошель" not in first.request.messages[0]["content"]
+    inventory = first.request.messages[0]["content"]
+    assert "Кошель [6] (внутри: Рюкзак [5])" in inventory
     assert first.result and isinstance(first.result.data, Inspection)
     assert first.result.data.contents == {6: "Кошель"}
+    bag = json.loads(turn.steps[1].request.messages[-1]["content"])["data"]
+    assert bag["type"] == "контейнер" and bag["contents"] == {"6": "Кошель"}
     state = session.game.state
     assert state.placements[4].parent_id == 5
     assert state.ownership[4].owner_id == 3
@@ -201,7 +252,7 @@ def test_messages_share_one_game(session: GameSession) -> None:
             harness.handle("Проверю, что лежит в рюкзаке.", actor_id=3),
         )
         assert (pack.stop, leave.stop, look.stop) == ("no_call", "no_call", "text")
-        assert "Колодец 7" in look.steps[0].request.messages[0]["content"]
+        assert "Колодец [7]" in look.steps[0].request.messages[0]["content"]
         result = look.steps[0].result
         assert result and isinstance(result.data, Inspection)
         assert result.data.contents == {4: "Лютня", 6: "Кошель"}
@@ -221,7 +272,7 @@ def test_actor_is_chosen_for_each_message(session: GameSession) -> None:
         rinn = runner.run(harness.handle("Осмотрюсь в зале.", actor_id=3))
 
     assert "Рюкзак" not in ner.steps[0].request.messages[0]["content"]
-    assert "Рюкзак 5" in rinn.steps[0].request.messages[0]["content"]
+    assert "Рюкзак [5]" in rinn.steps[0].request.messages[0]["content"]
     assert session.game.state.placements[9].parent_id == 2
     assert session.game.state.placements[3].parent_id == 1
     assert [a.actor_id for a in session.trace] == [9, 3]

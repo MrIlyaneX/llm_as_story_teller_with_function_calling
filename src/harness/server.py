@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from multiprocessing import Process, Queue
+from multiprocessing import Event, Process, Queue
 from queue import Empty
 from threading import Lock, Thread
 from typing import Any, Protocol
@@ -46,8 +46,13 @@ class ModelServer(Process):
         self.model = model
         self.parser = parser
         self.max_concurrent = max_concurrent
+        self._ready = Event()
         self._requests: Queue[Request | None] = Queue()
         self._replies: Queue[tuple[str, Reply]] = Queue()
+
+    @property
+    def ready(self) -> bool:
+        return self._ready.is_set() and self.is_alive() and self._terminal_reply is None
 
     def run(self) -> None:
         asyncio.run(self._serve())
@@ -128,6 +133,7 @@ class ModelServer(Process):
         self.failure: Reply | None = None
         try:
             self.model.start()
+            self._ready.set()
         except Exception as error:
             self.failure = Reply("fatal", error=f"Запуск модели: {error}"[:240])
 
@@ -135,6 +141,7 @@ class ModelServer(Process):
         try:
             await asyncio.gather(*(self._worker() for _ in range(self.max_concurrent)))
         finally:
+            self._ready.clear()
             if started:
                 self.model.shutdown()
 

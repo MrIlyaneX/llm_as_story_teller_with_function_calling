@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, MetaData, func
+from sqlalchemy import JSON, DateTime, ForeignKey, MetaData, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -53,3 +53,24 @@ class PredictionHistory(HistoryBase):
     response: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     status_code: Mapped[int]
     response_time_ms: Mapped[float]
+
+
+class User(HistoryBase):
+    __tablename__ = "users"
+
+    username: Mapped[str] = mapped_column(primary_key=True)
+    password_hash: Mapped[str]
+
+
+class SavedGame(HistoryBase):
+    __tablename__ = "game_sessions"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    owner: Mapped[str] = mapped_column(ForeignKey("users.username"), index=True)
+    world: Mapped[str]
+    actor_id: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    run: Mapped[dict[str, Any]] = mapped_column(JSON)
+    turns: Mapped[list[dict[str, Any]]] = mapped_column(JSON)

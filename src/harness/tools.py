@@ -20,16 +20,16 @@ class Inspect(Arguments):
 
 
 class Move(Arguments):
-    """Перейти в другую локацию"""
+    """Переместить только действующее лицо в другую локацию без спутников"""
 
     destination_id: int = Field(description="ID конечной локации")
 
 
 class Talk(Arguments):
-    """Обратиться к одному или нескольким собеседникам"""
+    """Передать реплику собеседникам без генерации их ответа"""
 
     target_ids: list[int] = Field(min_length=1, description="Список ID собеседников")
-    text: str = Field(pattern=r"\S", description="Текст реплики")
+    text: str = Field(pattern=r"\S", description="Слова, которые игрок просит сказать")
 
 
 class Transfer(Arguments):

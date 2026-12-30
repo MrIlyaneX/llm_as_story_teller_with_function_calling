@@ -1,1 +1,5 @@
 trajectories_dir: worlds/engine_v2/trajectories
+api_url: http://127.0.0.1:8000
+timeout: 10
+world_names:
+  tavern: Таверна

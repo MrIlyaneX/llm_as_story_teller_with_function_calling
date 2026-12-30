@@ -6,12 +6,17 @@ import os
 import secrets
 import sys
 from datetime import datetime, timedelta, timezone
+from getpass import getpass
 from typing import Annotated, Any
 
 import jwt
-from fastapi import Depends
+from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 
+from .db.models import User
+from .db.session import HistorySession, create_history_engine
 from .exceptions import AuthConfigError, Unauthorized
 
 try:
@@ -79,13 +84,16 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
-def authenticate_user(username: str, password: str) -> bool:
-    return (
-        AUTH_USERNAME is not None
-        and AUTH_PASSWORD_HASH is not None
-        and username == AUTH_USERNAME
-        and verify_password(password, AUTH_PASSWORD_HASH)
-    )
+def bootstrap_admin(engine: Engine) -> None:
+    """Сохранить действующие учетные данные администратора из окружения"""
+    validate_auth_config()
+    with Session(engine) as db, db.begin():
+        db.merge(User(username=AUTH_USERNAME, password_hash=AUTH_PASSWORD_HASH))
+
+
+def authenticate_user(db: Session, username: str, password: str) -> bool:
+    user = db.get(User, username)
+    return user is not None and verify_password(password, user.password_hash)
 
 
 def create_access_token(subject: str) -> str:
@@ -117,18 +125,48 @@ def decode_token(token: str) -> dict[str, Any]:
 
 
 def get_current_user(
+    db: HistorySession,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> str:
     if credentials is None:
         raise Unauthorized("Not authenticated")
     payload = decode_token(credentials.credentials)
     subject = payload.get("sub")
-    if not isinstance(subject, str) or subject != AUTH_USERNAME:
-        raise Unauthorized("Unknown user")
+    with db.begin():
+        if not isinstance(subject, str) or db.get(User, subject) is None:
+            raise Unauthorized("Unknown user")
     return subject
 
 
+def get_admin(user: Annotated[str, Depends(get_current_user)]) -> str:
+    if user != AUTH_USERNAME:
+        raise HTTPException(403, "Требуются права администратора")
+    return user
+
+
+def add_user(username: str) -> None:
+    """Создать локальную учетную запись без передачи пароля в аргументах"""
+    if not 1 <= len(username.strip()) <= 128 or username == AUTH_USERNAME:
+        raise SystemExit("Недопустимое или зарезервированное имя")
+    password = getpass("Пароль: ")
+    if not 1 <= len(password) <= 256 or password != getpass("Повторите пароль: "):
+        raise SystemExit("Проверьте длину и совпадение паролей")
+    engine = create_history_engine()
+    try:
+        with Session(engine) as db, db.begin():
+            if db.get(User, username) is not None:
+                raise SystemExit("Пользователь уже существует")
+            db.add(User(username=username, password_hash=hash_password(password)))
+    finally:
+        engine.dispose()
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python -m src.api.security <password>")
-    print(hash_password(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--add-user":
+        add_user(sys.argv[2].strip())
+    elif len(sys.argv) == 2:
+        print(hash_password(sys.argv[1]))
+    else:
+        raise SystemExit(
+            "python -m src.api.security <password> | --add-user <username>"
+        )
