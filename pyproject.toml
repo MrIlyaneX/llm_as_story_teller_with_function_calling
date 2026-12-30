@@ -41,6 +41,11 @@ api = [
     "PyJWT",
     "python-dotenv",
 ]
+ui = [
+    "streamlit>=1.69,<2",
+    "pydantic>=2.10,<3",
+    "omegaconf>=2.3,<3",
+]
 gpu = [
     { include-group = "api" },
     "vllm==0.34.0; sys_platform == 'linux' and platform_machine == 'x86_64'",

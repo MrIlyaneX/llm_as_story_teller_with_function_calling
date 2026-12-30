@@ -134,13 +134,21 @@ def test_trace_and_events(world: WorldState) -> None:
     assert scene.ok and scene.data and yard.id in scene.data.exits
     assert session.execute(ner.id, "move", {"destination_id": yard.id}).ok
     before = session.game.state.model_copy(deep=True)
-    denied = session.execute(ner.id, "move", {"destination_id": hall.id})
+    arguments = {"destination_id": hall.id}
+    denied = session.execute(ner.id, "move", arguments)
+    arguments["destination_id"] = yard.id
 
     assert not denied.ok and denied.reason and not denied.changes
     assert session.game.state == before
+    assert [step.id for step in session.trace] == [1, 2, 3]
     assert [step.event_id for step in session.trace] == [None, 1, None]
     assert session.trace[-1].actor_id == ner.id
     assert session.trace[-1].reason == denied.reason
+    assert [step.arguments for step in session.trace] == [
+        {},
+        {"destination_id": yard.id},
+        {"destination_id": hall.id},
+    ]
     (event,) = session.log.events
     assert event.participants == (ner.id,)
     assert event.location_id == hall.id

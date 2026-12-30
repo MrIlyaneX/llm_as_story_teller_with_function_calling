@@ -1,6 +1,7 @@
 """Связь контроллера с партией. Действующее лицо задаёт вызывающий код"""
 
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 
 from .events import EventLog
@@ -10,11 +11,13 @@ from .world.world_state import WorldState
 
 @dataclass(frozen=True, slots=True)
 class Attempt:
+    id: int
     actor_id: int
     action: str
     ok: bool
     reason: str | None
     event_id: int | None
+    arguments: dict[str, object] | None = None
 
 
 class GameSession:
@@ -29,6 +32,7 @@ class GameSession:
         """Выполнить предложение только от имени выбранного актора"""
         origin = self.game.state.placements.get(actor_id)
         args = {} if arguments is None else arguments
+        recorded_args = deepcopy(dict(args)) if isinstance(args, Mapping) else None
         result = self._dispatch(actor_id, action, args)
 
         event_id = None
@@ -36,7 +40,17 @@ class GameSession:
             assert origin is not None
             event = self.log.record(action, origin.parent_id, actor_id, result.changes)
             event_id = event.id
-        self.trace.append(Attempt(actor_id, action, result.ok, result.reason, event_id))
+        self.trace.append(
+            Attempt(
+                id=len(self.trace) + 1,
+                actor_id=actor_id,
+                action=action,
+                ok=result.ok,
+                reason=result.reason,
+                event_id=event_id,
+                arguments=recorded_args,
+            )
+        )
         return result
 
     def _dispatch(

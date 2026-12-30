@@ -1,0 +1,353 @@
+{
+  "initial": {
+    "locations": {
+      "10": {
+        "id": 10,
+        "name": "Таверна",
+        "kind": "building",
+        "description": "У старой дороги",
+        "enclosure": null,
+        "terrain": null,
+        "environment": null,
+        "detail_level": null
+      },
+      "1": {
+        "id": 1,
+        "name": "Зал",
+        "kind": "room",
+        "description": "Зал с камином",
+        "enclosure": null,
+        "terrain": null,
+        "environment": null,
+        "detail_level": null
+      },
+      "2": {
+        "id": 2,
+        "name": "Двор",
+        "kind": "yard",
+        "description": "Колодец у конюшни",
+        "enclosure": null,
+        "terrain": null,
+        "environment": null,
+        "detail_level": null
+      }
+    },
+    "actors": {
+      "3": {
+        "id": 3,
+        "name": "Ринн",
+        "stats": {
+          "hp": {
+            "description": "The Health",
+            "value": 100.0,
+            "min_value": null,
+            "max_value": null
+          },
+          "mana": {
+            "description": "Mana",
+            "value": 100.0,
+            "min_value": 0.0,
+            "max_value": null
+          },
+          "stamina": {
+            "description": "Stamina",
+            "value": 100.0,
+            "min_value": 0.0,
+            "max_value": null
+          },
+          "agility": {
+            "description": "Agility",
+            "value": 10.0,
+            "min_value": null,
+            "max_value": null
+          },
+          "strength": {
+            "description": "Strength",
+            "value": 10.0,
+            "min_value": null,
+            "max_value": null
+          },
+          "intelligence": {
+            "description": "Intelligence",
+            "value": 10.0,
+            "min_value": null,
+            "max_value": null
+          }
+        },
+        "inventory_slots": []
+      },
+      "9": {
+        "id": 9,
+        "name": "Нер",
+        "stats": {
+          "hp": {
+            "description": "The Health",
+            "value": 100.0,
+            "min_value": null,
+            "max_value": null
+          },
+          "mana": {
+            "description": "Mana",
+            "value": 100.0,
+            "min_value": 0.0,
+            "max_value": null
+          },
+          "stamina": {
+            "description": "Stamina",
+            "value": 100.0,
+            "min_value": 0.0,
+            "max_value": null
+          },
+          "agility": {
+            "description": "Agility",
+            "value": 10.0,
+            "min_value": null,
+            "max_value": null
+          },
+          "strength": {
+            "description": "Strength",
+            "value": 10.0,
+            "min_value": null,
+            "max_value": null
+          },
+          "intelligence": {
+            "description": "Intelligence",
+            "value": 10.0,
+            "min_value": null,
+            "max_value": null
+          }
+        },
+        "inventory_slots": []
+      }
+    },
+    "items": {
+      "4": {
+        "id": 4,
+        "name": "Лютня",
+        "description": "Семиструнная",
+        "portable": true,
+        "is_container": false,
+        "volume": 0.0,
+        "weight": 0.0,
+        "condition": 100.0,
+        "durability": 100.0,
+        "base_value": 0
+      },
+      "5": {
+        "id": 5,
+        "name": "Рюкзак",
+        "description": "Кожаный",
+        "portable": true,
+        "is_container": true,
+        "volume": 0.0,
+        "weight": 0.0,
+        "condition": 100.0,
+        "durability": 100.0,
+        "base_value": 0
+      },
+      "6": {
+        "id": 6,
+        "name": "Кошель",
+        "description": "Пустой",
+        "portable": true,
+        "is_container": true,
+        "volume": 0.0,
+        "weight": 0.0,
+        "condition": 100.0,
+        "durability": 100.0,
+        "base_value": 0
+      },
+      "7": {
+        "id": 7,
+        "name": "Колодец",
+        "description": "Каменный",
+        "portable": false,
+        "is_container": false,
+        "volume": 0.0,
+        "weight": 0.0,
+        "condition": 100.0,
+        "durability": 100.0,
+        "base_value": 0
+      }
+    },
+    "placements": {
+      "1": {
+        "child_id": 1,
+        "parent_id": 10,
+        "position": null
+      },
+      "2": {
+        "child_id": 2,
+        "parent_id": 10,
+        "position": null
+      },
+      "3": {
+        "child_id": 3,
+        "parent_id": 1,
+        "position": "у окна"
+      },
+      "9": {
+        "child_id": 9,
+        "parent_id": 1,
+        "position": "у двери"
+      },
+      "4": {
+        "child_id": 4,
+        "parent_id": 1,
+        "position": "на скамье"
+      },
+      "5": {
+        "child_id": 5,
+        "parent_id": 3,
+        "position": "на спине"
+      },
+      "6": {
+        "child_id": 6,
+        "parent_id": 5,
+        "position": null
+      },
+      "7": {
+        "child_id": 7,
+        "parent_id": 2,
+        "position": null
+      }
+    },
+    "routes": {
+      "8": {
+        "id": 8,
+        "source_id": 1,
+        "target_id": 2,
+        "distance": null
+      }
+    }
+  },
+  "events": [
+    {
+      "id": 1,
+      "time": 1,
+      "kind": "transfer",
+      "location_id": 1,
+      "participants": [
+        3
+      ],
+      "changes": [
+        {
+          "before": {
+            "child_id": 4,
+            "parent_id": 1,
+            "position": "на скамье"
+          },
+          "after": {
+            "child_id": 4,
+            "parent_id": 5,
+            "position": null
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "time": 2,
+      "kind": "move",
+      "location_id": 1,
+      "participants": [
+        3
+      ],
+      "changes": [
+        {
+          "before": {
+            "child_id": 3,
+            "parent_id": 1,
+            "position": "у окна"
+          },
+          "after": {
+            "child_id": 3,
+            "parent_id": 2,
+            "position": null
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "time": 3,
+      "kind": "transfer",
+      "location_id": 2,
+      "participants": [
+        3
+      ],
+      "changes": [
+        {
+          "before": {
+            "child_id": 4,
+            "parent_id": 5,
+            "position": null
+          },
+          "after": {
+            "child_id": 4,
+            "parent_id": 2,
+            "position": "на скамье"
+          }
+        }
+      ]
+    }
+  ],
+  "trace": [
+    {
+      "id": 1,
+      "actor_id": 3,
+      "action": "inspect",
+      "ok": true,
+      "reason": null,
+      "event_id": null,
+      "arguments": {}
+    },
+    {
+      "id": 2,
+      "actor_id": 3,
+      "action": "transfer",
+      "ok": true,
+      "reason": null,
+      "event_id": 1,
+      "arguments": {
+        "item_id": 4,
+        "destination_id": 5
+      }
+    },
+    {
+      "id": 3,
+      "actor_id": 3,
+      "action": "move",
+      "ok": true,
+      "reason": null,
+      "event_id": 2,
+      "arguments": {
+        "destination_id": 2
+      }
+    },
+    {
+      "id": 4,
+      "actor_id": 3,
+      "action": "move",
+      "ok": false,
+      "reason": "Нет прямого маршрута",
+      "event_id": null,
+      "arguments": {
+        "destination_id": 1
+      }
+    },
+    {
+      "id": 5,
+      "actor_id": 3,
+      "action": "transfer",
+      "ok": true,
+      "reason": null,
+      "event_id": 3,
+      "arguments": {
+        "item_id": 4,
+        "destination_id": 2,
+        "position": "на скамье"
+      }
+    }
+  ]
+}
