@@ -2,9 +2,17 @@
 
 import pytest
 
+from src.config import ROOT
 from src.engine_v2 import Game, GameSession, WorldState
-from src.engine_v2.world.actor_models import Actor, Item
-from src.engine_v2.world.location_models import Location, Placement, Route
+from src.engine_v2.storage.run_file import RunFile
+from src.engine_v2.world.actor_models import Actor, Item, Ownership, OwnershipChange
+from src.engine_v2.world.location_models import (
+    Location,
+    Placement,
+    PlacementChange,
+    Route,
+)
+from src.ui.run_io import read_run
 
 hall = Location(id=1, name="Зал", kind="room", description="Зал с камином")
 yard = Location(id=2, name="Двор", kind="yard", description="Двор таверны")
@@ -23,6 +31,11 @@ def world() -> WorldState:
         locations={hall.id: hall, yard.id: yard},
         actors={rinn.id: rinn, ner.id: ner},
         items={item.id: item for item in (lute, pack, pouch, well)},
+        ownership={
+            lute.id: Ownership(item_id=lute.id, owner_id=None),
+            pack.id: Ownership(item_id=pack.id, owner_id=rinn.id),
+            pouch.id: Ownership(item_id=pouch.id, owner_id=rinn.id),
+        },
         routes={door.id: door},
     )
     world.place(rinn.id, hall.id, "у окна")
@@ -67,11 +80,12 @@ def test_take_lute_and_leave(game: Game) -> None:
     held = game.state.placements[lute.id]
 
     assert pickup.ok
-    assert pickup.changes[0].before == old
-    assert pickup.changes[0].after == held
+    assert pickup.changes[0] == PlacementChange(before=old, after=held)
+    assert game.state.ownership[lute.id].owner_id == rinn.id
     move = game.move(rinn.id, yard.id)
     assert move.ok
     (change,) = move.changes
+    assert isinstance(change, PlacementChange)
     assert change.after.child_id == rinn.id
     assert game.state.location_of(pouch.id) == yard
     assert game.state.location_of(lute.id) == yard
@@ -90,6 +104,8 @@ def test_leave_pack_behind(game: Game) -> None:
     assert game.state.location_of(lute.id) == hall
     assert game.state.placements[lute.id].parent_id == pack.id
     assert not game.state.can_reach(rinn.id, pouch.id)
+    assert game.state.holder_of(lute.id) is None
+    assert game.state.ownership[lute.id].owner_id == rinn.id
 
 
 def test_inspect_stays_local(game: Game) -> None:
@@ -126,6 +142,79 @@ def test_invalid_placements_leave_world_intact(game: Game) -> None:
     assert not game.transfer(rinn.id, hall.id, rinn.id).ok
     assert not game.transfer(rinn.id, rinn.id, pack.id).ok
     assert game.state == before
+
+
+def test_private_inventory(world: WorldState) -> None:
+    session = GameSession(world)
+    actor = session.execute(ner.id, "inspect", {"target_id": rinn.id})
+    assert actor.data and not actor.data.contents
+    assert not session.execute(ner.id, "inspect", {"target_id": pouch.id}).ok
+
+    take = {"item_id": pouch.id, "destination_id": ner.id}
+    denied = session.execute(ner.id, "transfer", take)
+
+    assert not denied.ok and not denied.changes
+    assert session.game.state == world
+    assert not session.log.events
+    assert session.trace[-1].arguments == take
+    assert session.trace[-1].event_id is None
+
+
+def test_foreign_outer_container(world: WorldState) -> None:
+    # Кошель Нера лежит в рюкзаке Ринна, оставленном на полу
+    world.place(pack.id, hall.id)
+    world.ownership[pouch.id] = Ownership(item_id=pouch.id, owner_id=ner.id)
+    world.ownership[lute.id] = Ownership(item_id=lute.id, owner_id=ner.id)
+    world.place(lute.id, ner.id)
+    game = Game(world)
+
+    bag = game.inspect(ner.id, pack.id)
+    assert bag.data and not bag.data.contents
+    assert not game.inspect(ner.id, pouch.id).ok
+    assert not game.transfer(ner.id, pouch.id, ner.id).ok
+    assert not game.transfer(ner.id, lute.id, pack.id).ok
+    assert not game.transfer(ner.id, lute.id, pouch.id).ok
+    assert not game.transfer(rinn.id, pack.id, rinn.id).ok
+    assert game.state == world
+
+
+def test_transfer_cannot_exchange_items(world: WorldState) -> None:
+    world.ownership[lute.id] = Ownership(item_id=lute.id, owner_id=ner.id)
+    session = GameSession(world)
+    take = {"item_id": lute.id, "destination_id": rinn.id}
+    give = {"item_id": pouch.id, "destination_id": ner.id}
+
+    assert not session.execute(rinn.id, "transfer", take).ok
+    assert not session.execute(rinn.id, "transfer", give).ok
+    assert session.game.state == world
+    assert not session.log.events
+    assert [step.event_id for step in session.trace] == [None, None]
+
+
+def test_unknown_owner_is_not_unowned(world: WorldState) -> None:
+    del world.ownership[lute.id]
+    game = Game(world)
+
+    assert not game.transfer(rinn.id, lute.id, rinn.id).ok
+    assert game.state == world
+
+
+def test_unowned_item_in_bag_on_floor(world: WorldState) -> None:
+    world.place(pack.id, hall.id)
+    game = Game(world)
+    assert game.transfer(rinn.id, lute.id, pack.id).ok
+    assert game.state.holder_of(lute.id) is None
+    assert game.state.ownership[lute.id].owner_id is None
+
+
+def test_move_own_item(game: Game) -> None:
+    owner = game.state.ownership[pouch.id]
+    assert game.state.holder_of(pouch.id) == rinn
+    assert game.transfer(rinn.id, pouch.id, rinn.id).ok
+    assert game.transfer(rinn.id, pouch.id, hall.id).ok
+    assert game.state.holder_of(pouch.id) is None
+    assert game.state.ownership[pouch.id] == owner
+    assert not game.transfer(ner.id, pouch.id, ner.id).ok
 
 
 def test_trace_and_events(world: WorldState) -> None:
@@ -165,29 +254,73 @@ def test_actor_is_bound_by_session(world: WorldState) -> None:
     assert not session.log.events
 
 
-def test_replay_and_rewind(world: WorldState) -> None:
+def test_pickup_and_replay(world: WorldState) -> None:
     session = GameSession(world)
-    log = session.log
-    actions = [
-        (rinn.id, "transfer", {"item_id": lute.id, "destination_id": ner.id}),
-        (ner.id, "move", {"destination_id": yard.id}),
-        (ner.id, "transfer", {"item_id": lute.id, "destination_id": yard.id}),
-    ]
-    for actor_id, name, args in actions:
-        assert session.execute(actor_id, name, args).ok
+    pickup = {"item_id": lute.id, "destination_id": pack.id}
+    result = session.execute(rinn.id, "transfer", pickup)
+    assert result.ok
+    assert session.game.state.holder_of(lute.id) == rinn
+    assert session.execute(rinn.id, "move", {"destination_id": yard.id}).ok
+    drop = {"item_id": lute.id, "destination_id": yard.id}
+    assert session.execute(rinn.id, "transfer", drop).ok
 
-    assert [e.id for e in log.events] == [1, 2, 3]
-    assert log.events[0].participants == (rinn.id, ner.id)
-    assert log.events[0].changes[0].after.parent_id == ner.id
+    data = RunFile.from_session(session).model_dump_json().encode()
+    current, log, trace = read_run(data)
+    assert current == session.game.state
+    assert trace == tuple(session.trace)
+    assert [event.id for event in log.events] == [1, 2, 3]
+    move, claim = log.events[0].changes
+    assert isinstance(move, PlacementChange) and move.after.parent_id == pack.id
+    assert claim == OwnershipChange(
+        before=world.ownership[lute.id],
+        after=Ownership(item_id=lute.id, owner_id=rinn.id),
+    )
+    assert current.ownership[lute.id].owner_id == rinn.id
+    assert current.holder_of(lute.id) is None
     assert log.replay(1).location_of(lute.id) == hall
     assert log.replay(2).location_of(lute.id) == yard
 
     snapshot = log.replay()
-    assert snapshot == session.game.state
+    assert snapshot == current
     for event in reversed(log.events):
         event.apply(snapshot, reverse=True)
     assert snapshot == world == log.replay(0)
-    assert session.game.state.location_of(lute.id) == yard
+
+
+def test_stale_owner_blocks_whole_pickup(world: WorldState) -> None:
+    session = GameSession(world)
+    args = {"item_id": lute.id, "destination_id": rinn.id}
+    assert session.execute(rinn.id, "transfer", args).ok
+    snapshot = session.log.replay(0)
+    snapshot.ownership[lute.id] = Ownership(item_id=lute.id, owner_id=ner.id)
+
+    with pytest.raises(ValueError):
+        session.log.events[0].apply(snapshot)
+    assert snapshot.placements[lute.id] == world.placements[lute.id]
+    assert snapshot.ownership[lute.id].owner_id == ner.id
+
+
+def test_legacy_run(world: WorldState) -> None:
+    session = GameSession(world)
+    assert session.execute(rinn.id, "move", {"destination_id": yard.id}).ok
+    run = RunFile.from_session(session)
+    data = run.model_dump_json(exclude={"initial": {"ownership"}})
+    current, log, _ = read_run(data.encode())
+
+    assert current == log.replay()
+    assert current.location_of(pouch.id) == yard
+    assert not current.ownership
+
+
+def test_tavern_commands_reproduce_run() -> None:
+    path = ROOT / "worlds/engine_v2/trajectories/tavern.json"
+    run = RunFile.model_validate_json(path.read_bytes())
+    session = GameSession(run.initial)
+    assert run.trace
+    for step in run.trace:
+        session.execute(step.actor_id, step.action, step.arguments)
+
+    assert RunFile.from_session(session) == run
 
 
 def test_replay_rejects_stale_position(world: WorldState) -> None:

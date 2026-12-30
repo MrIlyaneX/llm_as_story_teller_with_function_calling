@@ -3,7 +3,7 @@
 from pydantic import BaseModel
 
 from .world.location_models import PlacementChange
-from .world.world_state import WorldState
+from .world.world_state import WorldChange, WorldState
 
 
 class Event(BaseModel, frozen=True):
@@ -12,19 +12,10 @@ class Event(BaseModel, frozen=True):
     kind: str
     location_id: int
     participants: tuple[int, ...]
-    changes: tuple[PlacementChange, ...]
+    changes: tuple[WorldChange, ...]
 
     def apply(self, state: WorldState, *, reverse: bool = False) -> None:
-        """Применить событие целиком, проверив исходные позиции всех участников"""
-        updates = {}
-        for change in self.changes:
-            old, new = change.before, change.after
-            if reverse:
-                old, new = new, old
-            if state.placements.get(old.child_id) != old:
-                raise ValueError(f"Событие {self.id} не соответствует состоянию мира")
-            updates[new.child_id] = new
-        state.placements.update(updates)
+        state.apply_changes(self.changes, reverse=reverse)
 
 
 class EventLog:
@@ -41,15 +32,22 @@ class EventLog:
         kind: str,
         location_id: int,
         actor_id: int,
-        changes: tuple[PlacementChange, ...],
+        changes: tuple[WorldChange, ...],
     ) -> Event:
         if not changes:
             raise ValueError("Нет изменений для записи")
         participants = [actor_id]
+        ids: tuple[int | None, int | None]
         for change in changes:
-            for holder in (change.before.parent_id, change.after.parent_id):
-                if holder in self._initial.actors and holder not in participants:
-                    participants.append(holder)
+            if isinstance(change, PlacementChange):
+                ids = (change.before.parent_id, change.after.parent_id)
+            else:
+                ids = (change.before.owner_id, change.after.owner_id)
+            for person in ids:
+                if person is None or person not in self._initial.actors:
+                    continue
+                if person not in participants:
+                    participants.append(person)
 
         number = len(self._events) + 1
         event = Event(

@@ -21,6 +21,18 @@ class Item(BaseModel):
     base_value: float | int = 0
 
 
+class Ownership(BaseModel, frozen=True):
+    """Для бесхозной вещи owner_id равен None, для неизвестного владельца связи нет"""
+
+    item_id: int
+    owner_id: int | None
+
+
+class OwnershipChange(BaseModel, frozen=True):
+    before: Ownership
+    after: Ownership
+
+
 class InventorySlot(BaseModel):
     id: int
     name: str

@@ -5,14 +5,15 @@ from typing import Self
 
 from pydantic import BaseModel, Field, model_validator
 
-from .actor_models import Actor, Item
-from .location_models import Location, Placement, Route
+from .actor_models import Actor, Item, Ownership, OwnershipChange
+from .location_models import Location, Placement, PlacementChange, Route
 
 Entity = Location | Actor | Item
+WorldChange = PlacementChange | OwnershipChange
 
 
 class WorldError(ValueError):
-    """Ожидаемый отказ при поиске сущности или попытке её разместить"""
+    """Ожидаемый отказ при поиске сущности или изменении связей"""
 
 
 class WorldState(BaseModel):
@@ -20,6 +21,7 @@ class WorldState(BaseModel):
     actors: dict[int, Actor] = Field(default_factory=dict)
     items: dict[int, Item] = Field(default_factory=dict)
     placements: dict[int, Placement] = Field(default_factory=dict)
+    ownership: dict[int, Ownership] = Field(default_factory=dict)
     routes: dict[int, Route] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -41,6 +43,11 @@ class WorldState(BaseModel):
             if key != placement.child_id:
                 raise ValueError(f"Неверный ключ размещения {key}")
             self.check_placement(placement)
+
+        for key, link in self.ownership.items():
+            if key != link.item_id:
+                raise ValueError(f"Неверный ключ владения {key}")
+            self.check_ownership(link)
         return self
 
     def get_location(self, location_id: int) -> Location:
@@ -83,6 +90,14 @@ class WorldState(BaseModel):
                 return entity
         return None
 
+    def holder_of(self, item_id: int) -> Actor | None:
+        """Кто несет вещь, в том числе через вложенные контейнеры"""
+        item = self.get_item(item_id)
+        for entity in self._ancestors(item.id):
+            if isinstance(entity, Actor):
+                return entity
+        return None
+
     def contents_of(self, entity_id: int) -> list[Entity]:
         """Только непосредственное содержимое, без обхода вложенных предметов"""
         self.get_entity(entity_id)
@@ -96,11 +111,27 @@ class WorldState(BaseModel):
         self.get_location(location_id)
         return [r for r in self.routes.values() if r.source_id == location_id]
 
+    def allows_access(self, actor_id: int, entity_id: int) -> bool:
+        """Право на сам объект без учета пути к нему"""
+        if entity_id == actor_id or entity_id in self.locations:
+            return True
+        link = self.ownership.get(entity_id)
+        return link is not None and link.owner_id in (None, actor_id)
+
     def can_reach(self, actor_id: int, target_id: int) -> bool:
-        """В одной локации доступны и вложенные вещи. Преград пока нет"""
-        actor = self.get_actor(actor_id)
-        here = self.location_of(actor.id)
-        return here is not None and self.location_of(target_id) is here
+        """Проверяем путь до цели, включая все внешние контейнеры"""
+        here = self.location_of(self.get_actor(actor_id).id)
+        for node in self._ancestors(target_id):
+            if isinstance(node, Location):
+                return node is here
+            if node.id != target_id and not self.allows_access(actor_id, node.id):
+                return False
+        return False
+
+    def check_ownership(self, link: Ownership) -> None:
+        self.get_item(link.item_id)
+        if link.owner_id is not None:
+            self.get_actor(link.owner_id)
 
     def check_placement(self, link: Placement) -> None:
         child = self.get_entity(link.child_id)
@@ -112,6 +143,42 @@ class WorldState(BaseModel):
 
         if any(node.id == child.id for node in self._ancestors(parent.id)):
             raise WorldError("Циклическое размещение")
+
+    def apply_changes(
+        self, changes: tuple[WorldChange, ...], *, reverse: bool = False
+    ) -> None:
+        """Проверить все изменения вместе до записи первого из них"""
+        placements: dict[int, Placement] = {}
+        ownership: dict[int, Ownership] = {}
+        for change in changes:
+            if isinstance(change, PlacementChange):
+                old, new = change.before, change.after
+                if reverse:
+                    old, new = new, old
+                key = old.child_id
+                if key != new.child_id or key in placements:
+                    raise WorldError(f"Некорректная смена размещения {key}")
+                if self.placements.get(key) != old:
+                    raise WorldError(f"Изменилось размещение {key}")
+                placements[key] = new
+            else:
+                previous, current = change.before, change.after
+                if reverse:
+                    previous, current = current, previous
+                key = previous.item_id
+                if key != current.item_id or key in ownership:
+                    raise WorldError(f"Некорректная смена владельца {key}")
+                if self.ownership.get(key) != previous:
+                    raise WorldError(f"Изменился владелец предмета {key}")
+                self.check_ownership(current)
+                ownership[key] = current
+
+        # Несколько перемещений могут образовать цикл только в совокупности
+        candidate = self.model_copy(update={"placements": self.placements | placements})
+        for link in placements.values():
+            candidate.check_placement(link)
+        self.placements.update(placements)
+        self.ownership.update(ownership)
 
     def place(
         self, child_id: int, parent_id: int, position: str | None = None

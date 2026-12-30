@@ -2,7 +2,7 @@
 
 import argparse
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +12,8 @@ from src.config import ROOT, load_config
 from src.engine_v2 import EventLog, WorldState
 from src.engine_v2.events import Event
 from src.engine_v2.session import Attempt
-from src.engine_v2.world.location_models import Placement
+from src.engine_v2.world.actor_models import Ownership
+from src.engine_v2.world.location_models import Placement, PlacementChange
 from src.ui.run_io import read_run
 
 GRAPH_LIMIT = 32
@@ -48,12 +49,26 @@ def placement_label(world: WorldState, link: Placement) -> str:
     return f"{parent} ({link.position})" if link.position else parent
 
 
+def owner_label(world: WorldState, link: Ownership | None) -> str:
+    if link is None:
+        return "неизвестен"
+    if link.owner_id is None:
+        return "нет владельца"
+    return name(world, link.owner_id)
+
+
 def event_text(world: WorldState, event: Event, attempt: Attempt | None) -> str:
-    changes = [
-        f"{name(world, ch.after.child_id)}: "
-        f"{placement_label(world, ch.before)} → {placement_label(world, ch.after)}"
-        for ch in event.changes
-    ]
+    changes = []
+    for ch in event.changes:
+        if isinstance(ch, PlacementChange):
+            subject = name(world, ch.after.child_id)
+            before = placement_label(world, ch.before)
+            after = placement_label(world, ch.after)
+        else:
+            subject = f"{name(world, ch.after.item_id)} · владелец"
+            before = owner_label(world, ch.before)
+            after = owner_label(world, ch.after)
+        changes.append(f"{subject}: {before} → {after}")
     action = ACTION_LABELS.get(event.kind, event.kind)
     heading = f"Событие #{event.id} · {action}"
     if attempt is None:
@@ -166,6 +181,8 @@ def local_graph_positions(
             children[parent.parent_id if parent else None].add(node)
     for event in events:
         for change in event.changes:
+            if not isinstance(change, PlacementChange):
+                continue
             if change.after.child_id not in initial.locations:
                 children[change.after.parent_id].add(change.after.child_id)
 
@@ -227,7 +244,7 @@ def world_graph_spec(
 
     visible = set(ordered)
     children: dict[int, list[int]] = defaultdict(list)
-    depths = {}
+    depths: dict[int, int] = {}
     for node in ordered:
         placement = initial.placements.get(node)
         if placement and placement.parent_id in visible:
@@ -238,13 +255,15 @@ def world_graph_spec(
             depths[node] = 0
 
     leaves = [node for node in ordered if node not in children]
-    positions = {node: index * 66 for index, node in enumerate(leaves)}
+    positions: dict[int, float] = {node: i * 66 for i, node in enumerate(leaves)}
     for node in reversed(ordered):
         if node in children:
             first, last = children[node][0], children[node][-1]
             positions[node] = (positions[first] + positions[last]) / 2
 
-    coordinates = {node: (depths[node] * 167, positions[node]) for node in ordered}
+    coordinates: Mapping[int, tuple[int, float]] = {
+        node: (depths[node] * 167, positions[node]) for node in ordered
+    }
     max_x = max(depths.values()) * 167
     max_y = max(positions.values())
     layout_rows = len(leaves)
@@ -412,6 +431,10 @@ def render_details(world: WorldState, selected: int, label: str) -> None:
             st.text(description)
     item = world.items.get(selected)
     if item is not None:
+        owner = owner_label(world, world.ownership.get(selected))
+        holder = world.holder_of(selected)
+        carrier = name(world, holder.id) if holder else "никто"
+        st.text(f"Владелец: {owner} · Несет: {carrier}")
         facts = []
         if not item.portable:
             facts.append("Непереносимый")

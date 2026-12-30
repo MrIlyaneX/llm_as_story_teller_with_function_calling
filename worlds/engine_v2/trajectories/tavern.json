@@ -212,6 +212,20 @@
         "position": null
       }
     },
+    "ownership": {
+      "4": {
+        "item_id": 4,
+        "owner_id": null
+      },
+      "5": {
+        "item_id": 5,
+        "owner_id": 3
+      },
+      "6": {
+        "item_id": 6,
+        "owner_id": 3
+      }
+    },
     "routes": {
       "8": {
         "id": 8,
@@ -241,6 +255,16 @@
             "child_id": 4,
             "parent_id": 5,
             "position": null
+          }
+        },
+        {
+          "before": {
+            "item_id": 4,
+            "owner_id": null
+          },
+          "after": {
+            "item_id": 4,
+            "owner_id": 3
           }
         }
       ]
