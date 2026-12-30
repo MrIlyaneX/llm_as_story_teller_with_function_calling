@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import wait
 
 import pytest
 
@@ -84,6 +85,9 @@ class FakeModel:
         if request.tools:
             await asyncio.wait_for(self.ready.wait(), timeout=3)
             return weather, "stop"
+        if request.request_id == "slow":
+            await asyncio.sleep(0.15)
+            return "Готово", "stop"
         if request.request_id == "dead":
             raise ChildProcessError("Потеряна связь с моделью")
         if not request.messages:
@@ -101,32 +105,66 @@ def test_shared_server() -> None:
     tools = [{"type": "function", "function": {"name": "forecast"}}]
     server.start()
     try:
-        server.input_queue.put(Request("tools", messages, tools))
-        server.input_queue.put(Request("bad", []))
-        server.input_queue.put(Request("text", messages))
-        results = dict(server.receive(timeout=10) for _ in range(3))
-        assert results["tools"].tool_calls[0]["name"] == "forecast"
-        assert results["bad"].status == "error"
-        assert results["bad"].error == "ValueError: Пустой запрос"
-        assert results["text"].text == "Какая погода в Париже?"
+        slow = server.submit(Request("tools", messages, tools))
+        bad = server.submit(Request("bad", []))
+        assert bad.result(timeout=5).error == "ValueError: Пустой запрос"
+        with pytest.raises(TimeoutError):
+            slow.result(timeout=0.02)
+        with pytest.raises(ValueError, match="уже выполняется"):
+            server.submit(Request("tools", messages))
+
+        text = server.submit(Request("text", messages))
+        assert text.result(timeout=5).text == "Какая погода в Париже?"
+        assert slow.result(timeout=5).tool_calls[0]["name"] == "forecast"
         assert server.is_alive()
     finally:
         server.stop()
     assert server.exitcode == 0
 
 
-def test_timeout_and_engine_failure() -> None:
+def test_cancelled_reply_does_not_reach_the_next_request() -> None:
     server = ModelServer(FakeModel(), parse_qwen, max_concurrent=1)
     server.start()
     try:
-        with pytest.raises(TimeoutError):
-            server.receive(timeout=0.05)
+        slow = server.submit(Request("slow", []))
+        assert slow.cancel()
+        with pytest.raises(ValueError):
+            server.submit(Request("slow", []))
+        reply = server.submit(Request("next", [{"role": "user", "content": "Привет"}]))
+        assert reply.result(timeout=5).text == "Привет"
+        assert slow.cancelled()
+    finally:
+        server.stop()
+
+
+def test_engine_failure() -> None:
+    server = ModelServer(FakeModel(), parse_qwen, max_concurrent=1)
+    server.start()
+    try:
         for key in ("dead", "next"):
-            server.input_queue.put(Request(key, []))
-            request_id, reply = server.receive(timeout=5)
-            assert request_id == key
+            reply = server.submit(Request(key, [])).result(timeout=5)
             assert reply.status == "fatal" and reply.error == "Потеряна связь с моделью"
     finally:
         server.stop()
-    with pytest.raises(ChildProcessError):
-        server.receive(timeout=0.05)
+
+
+def test_process_death_resolves_pending_requests() -> None:
+    server = ModelServer(FakeModel(), parse_qwen)
+    server.start()
+    try:
+        pending = server.submit(Request("wait", [], [{"type": "function"}]))
+        server.terminate()
+        reply = pending.result(timeout=5)
+        assert reply.status == "fatal"
+        assert reply.error and "Процесс модели" in reply.error
+    finally:
+        server.stop()
+
+
+def test_stop_cancels_pending_requests() -> None:
+    server = ModelServer(FakeModel(), parse_qwen)
+    server.start()
+    pending = server.submit(Request("slow", []))
+    server.stop()
+    assert pending.cancelled()
+    assert not wait([pending], timeout=0.1).not_done

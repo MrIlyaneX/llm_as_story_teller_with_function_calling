@@ -1,0 +1,28 @@
+world: worlds/engine_v2/trajectories/tavern.json
+actor_id: 3
+models:
+  qwen: Qwen/Qwen3-1.7B
+  lfm3: LiquidAI/LFM3-1.7B
+engine:
+  dtype: bfloat16
+  max_model_len: 4096
+  max_num_seqs: 4
+  gpu_memory_utilization: 0.48
+  enforce_eager: true
+  generation_config: vllm
+turn:
+  max_steps: 6
+  timeout: 120
+  prompt: |-
+    Выбери действие по просьбе игрока. Используй только ID из текущей сцены и наблюдений.
+    Выполняй действия по порядку. Выдай только следующий вызов и жди результат.
+    Не повторяй сделанное. Когда все выполнено, верни [].
+    Если действие невозможно, сообщи причину. Если цель неясна, уточни ее по имени.
+    В тексте для игрока не указывай ID.
+  sampling:
+    temperature: 0
+    max_tokens: 160
+    stop: ["</tool_call>"]
+    include_stop_str_in_output: true
+  template_kwargs:
+    enable_thinking: false

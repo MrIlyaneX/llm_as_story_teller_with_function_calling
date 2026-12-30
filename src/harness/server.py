@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from multiprocessing import Process, Queue
 from queue import Empty
+from threading import Lock, Thread
 from typing import Any, Protocol
 
 from .parsers import Reply, ToolParser, parse_reply
@@ -35,7 +37,7 @@ class Model(Protocol):
 
 
 class ModelServer(Process):
-    """Принимает Request и возвращает пары (request_id, Reply) по мере готовности"""
+    """Возвращает Future для каждого запроса и раздает ответы по request_id"""
 
     def __init__(self, model: Model, parser: ToolParser, max_concurrent: int = 4):
         super().__init__()
@@ -44,30 +46,82 @@ class ModelServer(Process):
         self.model = model
         self.parser = parser
         self.max_concurrent = max_concurrent
-        self.input_queue: Queue[Request | None] = Queue()
-        self.output_queue: Queue[tuple[str, Reply]] = Queue()
+        self._requests: Queue[Request | None] = Queue()
+        self._replies: Queue[tuple[str, Reply]] = Queue()
 
     def run(self) -> None:
         asyncio.run(self._serve())
 
-    def receive(self, timeout: float) -> tuple[str, Reply]:
-        try:
-            return self.output_queue.get(timeout=timeout)
-        except Empty:
-            if self.exitcode is not None:
+    def start(self) -> None:
+        super().start()
+        # При гибели процесса не ждем отправки оставшихся запросов в пустой канал
+        self._requests.cancel_join_thread()
+        # Поток и Future живут только у родителя
+        self._lock = Lock()
+        self._pending: dict[str, Future[Reply]] = {}
+        self._terminal_reply: Reply | None = None
+        self._reader = Thread(target=self._dispatch, daemon=True)
+        self._reader.start()
+
+    def submit(self, request: Request) -> Future[Reply]:
+        """ID занят до получения ответа, даже если клиент прекратил ожидание"""
+        if self.pid is None:
+            raise RuntimeError("Сначала запустите сервер модели")
+        future: Future[Reply] = Future()
+        with self._lock:
+            if self._terminal_reply is not None:
+                future.set_result(self._terminal_reply)
+            elif request.request_id in self._pending:
+                raise ValueError(f"Запрос {request.request_id} уже выполняется")
+            else:
+                self._pending[request.request_id] = future
+                self._requests.put(request)
+        return future
+
+    def _dispatch(self) -> None:
+        while True:
+            try:
+                key, reply = self._replies.get(timeout=0.1)
+            except Empty:
+                if self.exitcode is None:
+                    continue
                 reason = f"Процесс модели завершен, код {self.exitcode}"
-                raise ChildProcessError(reason) from None
-            raise TimeoutError(f"За {timeout} с ответ не получен") from None
+                self._finish(Reply("fatal", error=reason))
+                return
+            if reply.status == "fatal":
+                self._finish(reply)
+                continue
+            with self._lock:
+                future = self._pending.pop(key, None)
+            if future is not None and future.set_running_or_notify_cancel():
+                future.set_result(reply)
+
+    def _finish(self, failure: Reply | None = None) -> None:
+        with self._lock:
+            if self._terminal_reply is not None:
+                return
+            self._terminal_reply = failure or Reply("fatal", error="Сервер остановлен")
+            pending, self._pending = self._pending, {}
+        for future in pending.values():
+            if failure is None:
+                future.cancel()
+            if future.set_running_or_notify_cancel():
+                future.set_result(self._terminal_reply)
 
     def stop(self, timeout: float = 10) -> None:
-        if not self.is_alive():
+        if self.pid is None:
             return
-        for _ in range(self.max_concurrent):
-            self.input_queue.put(None)
-        self.join(timeout)
+        self._finish()
         if self.is_alive():
+            for _ in range(self.max_concurrent):
+                self._requests.put(None)
+            self.join(timeout)
+        forced = self.is_alive()
+        if forced:
             self.terminate()
             self.join(timeout)
+        self._reader.join(timeout)
+        if forced:
             raise TimeoutError("Процесс модели не завершился штатно")
 
     async def _serve(self) -> None:
@@ -85,9 +139,9 @@ class ModelServer(Process):
                 self.model.shutdown()
 
     async def _worker(self) -> None:
-        while (request := await asyncio.to_thread(self.input_queue.get)) is not None:
+        while (request := await asyncio.to_thread(self._requests.get)) is not None:
             if self.failure is not None:
-                self.output_queue.put((request.request_id, self.failure))
+                self._replies.put((request.request_id, self.failure))
                 continue
             try:
                 raw, finish = await self.model.async_generate(request)
@@ -97,4 +151,4 @@ class ModelServer(Process):
             except Exception as error:
                 reason = f"{type(error).__name__}: {error}".splitlines()[0]
                 reply = Reply("error", error=reason[:240])
-            self.output_queue.put((request.request_id, reply))
+            self._replies.put((request.request_id, reply))
