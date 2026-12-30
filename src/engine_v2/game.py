@@ -1,4 +1,4 @@
-"""Осмотр, переходы и перенос вещей в текущем мире"""
+"""Действия акторов в текущем мире"""
 
 from pydantic import BaseModel
 
@@ -16,10 +16,20 @@ class Inspection(BaseModel):
     exits: dict[int, str]
 
 
+class Movement(BaseModel, frozen=True):
+    path: tuple[int, ...]
+
+
+class Speech(BaseModel, frozen=True):
+    speaker_id: int
+    target_ids: tuple[int, ...]
+    text: str
+
+
 class ActionResult(BaseModel, frozen=True):
     ok: bool
     reason: str | None = None
-    data: Inspection | None = None
+    data: Inspection | Movement | Speech | None = None
     changes: tuple[WorldChange, ...] = ()
 
 
@@ -73,12 +83,33 @@ class Game:
     def move(self, actor_id: int, destination_id: int) -> ActionResult:
         try:
             here = self._where(actor_id)
-            dest = self.state.get_location(destination_id)
-            if not any(r.target_id == dest.id for r in self.state.routes_from(here.id)):
-                return ActionResult(ok=False, reason="Нет прямого маршрута")
-            return self._relocate(actor_id, dest.id)
+            if here.id == destination_id:
+                return ActionResult(ok=False, reason="Персонаж уже в этой локации")
+            path = self.state.path_between(here.id, destination_id)
+            changes = self._relocate(actor_id, destination_id)
+            return ActionResult(ok=True, data=Movement(path=path), changes=changes)
         except WorldError as error:
             return ActionResult(ok=False, reason=str(error))
+
+    def talk(self, actor_id: int, target_ids: list[int], text: str) -> ActionResult:
+        """Проверить всех адресатов до передачи реплики рассказчику"""
+        if not text.strip():
+            return ActionResult(ok=False, reason="Реплика пуста")
+        if not target_ids or len(set(target_ids)) != len(target_ids):
+            return ActionResult(ok=False, reason="Нужны собеседники без повторов")
+        if actor_id in target_ids:
+            return ActionResult(ok=False, reason="Нельзя выбрать себя собеседником")
+
+        try:
+            here = self._where(actor_id)
+            for target_id in target_ids:
+                if self._where(target_id).id != here.id:
+                    return ActionResult(ok=False, reason="Собеседник в другой локации")
+        except WorldError as error:
+            return ActionResult(ok=False, reason=str(error))
+
+        speech = Speech(speaker_id=actor_id, target_ids=tuple(target_ids), text=text)
+        return ActionResult(ok=True, data=speech)
 
     def transfer(
         self,
@@ -111,7 +142,8 @@ class Game:
                 claim = OwnershipChange(
                     before=link, after=Ownership(item_id=item.id, owner_id=actor_id)
                 )
-            return self._relocate(item.id, destination_id, position, claim)
+            changes = self._relocate(item.id, destination_id, position, claim)
+            return ActionResult(ok=True, changes=changes)
         except WorldError as error:
             return ActionResult(ok=False, reason=str(error))
 
@@ -135,13 +167,13 @@ class Game:
         parent_id: int,
         position: str | None = None,
         claim: OwnershipChange | None = None,
-    ) -> ActionResult:
+    ) -> tuple[WorldChange, ...]:
         before = self.state.placements[child_id]
         after = Placement(child_id=child_id, parent_id=parent_id, position=position)
         if after == before:
-            return ActionResult(ok=False, reason="Объект уже на месте")
+            raise WorldError("Объект уже на месте")
 
         move = PlacementChange(before=before, after=after)
         changes = (move,) if claim is None else (move, claim)
         self.state.apply_changes(changes)
-        return ActionResult(ok=True, changes=changes)
+        return changes

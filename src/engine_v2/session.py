@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 from .events import EventLog
-from .game import ActionResult, Game
+from .game import ActionResult, Game, Movement
 from .world.world_state import WorldState
 
 
@@ -18,6 +18,7 @@ class Attempt:
     reason: str | None
     event_id: int | None
     arguments: dict[str, object] | None = None
+    path: tuple[int, ...] | None = None
 
 
 class GameSession:
@@ -49,6 +50,7 @@ class GameSession:
                 reason=result.reason,
                 event_id=event_id,
                 arguments=recorded_args,
+                path=result.data.path if isinstance(result.data, Movement) else None,
             )
         )
         return result
@@ -66,6 +68,18 @@ class GameSession:
         dest = args.get("destination_id")
         if action == "move" and args.keys() == {"destination_id"} and type(dest) is int:
             return self.game.move(actor_id, dest)
+        if action == "talk" and args.keys() == {"target_ids", "text"}:
+            targets = args["target_ids"]
+            text = args["text"]
+            if (
+                isinstance(targets, list)
+                and all(type(target) is int for target in targets)
+                and isinstance(text, str)
+            ):
+                return self.game.talk(actor_id, targets, text)
+        if action in ("use", "interact"):
+            return ActionResult(ok=False, reason=f"{action} пока не реализовано")
+
         transfer_args = {"item_id", "destination_id", "position"}
         if action == "transfer" and args.keys() <= transfer_args:
             item = args.get("item_id")

@@ -4,6 +4,7 @@ import pytest
 
 from src.config import ROOT
 from src.engine_v2 import Game, GameSession, WorldState
+from src.engine_v2.game import Inspection, Movement, Speech
 from src.engine_v2.storage.run_file import RunFile
 from src.engine_v2.world.actor_models import Actor, Item, Ownership, OwnershipChange
 from src.engine_v2.world.location_models import (
@@ -110,15 +111,15 @@ def test_leave_pack_behind(game: Game) -> None:
 
 def test_inspect_stays_local(game: Game) -> None:
     scene = game.inspect(rinn.id)
-    assert scene.ok and scene.data and not scene.changes
+    assert scene.ok and isinstance(scene.data, Inspection) and not scene.changes
     assert scene.data.contents[lute.id] == lute.name
     assert well.id not in scene.data.contents
     assert scene.data.exits == {yard.id: yard.name}
 
     item = game.inspect(rinn.id, lute.id).data
     bag = game.inspect(rinn.id, pack.id).data
-    assert item and item.position == "на скамье"
-    assert bag and bag.contents == {pouch.id: pouch.name}
+    assert isinstance(item, Inspection) and item.position == "на скамье"
+    assert isinstance(bag, Inspection) and bag.contents == {pouch.id: pouch.name}
     assert not game.inspect(rinn.id, well.id).ok
 
 
@@ -147,7 +148,7 @@ def test_invalid_placements_leave_world_intact(game: Game) -> None:
 def test_private_inventory(world: WorldState) -> None:
     session = GameSession(world)
     actor = session.execute(ner.id, "inspect", {"target_id": rinn.id})
-    assert actor.data and not actor.data.contents
+    assert isinstance(actor.data, Inspection) and not actor.data.contents
     assert not session.execute(ner.id, "inspect", {"target_id": pouch.id}).ok
 
     take = {"item_id": pouch.id, "destination_id": ner.id}
@@ -169,7 +170,7 @@ def test_foreign_outer_container(world: WorldState) -> None:
     game = Game(world)
 
     bag = game.inspect(ner.id, pack.id)
-    assert bag.data and not bag.data.contents
+    assert isinstance(bag.data, Inspection) and not bag.data.contents
     assert not game.inspect(ner.id, pouch.id).ok
     assert not game.transfer(ner.id, pouch.id, ner.id).ok
     assert not game.transfer(ner.id, lute.id, pack.id).ok
@@ -217,10 +218,123 @@ def test_move_own_item(game: Game) -> None:
     assert not game.transfer(ner.id, pouch.id, ner.id).ok
 
 
+def test_move_through_yard(world: WorldState) -> None:
+    gate = Location(id=10, name="Ворота", kind="gate", description="У дороги")
+    market = Location(id=11, name="Рынок", kind="market", description="У пристани")
+    world.locations.update({gate.id: gate, market.id: market})
+    world.routes[12] = Route(id=12, source_id=yard.id, target_id=gate.id)
+    world.routes[13] = Route(id=13, source_id=gate.id, target_id=market.id)
+    world.routes[14] = Route(id=14, source_id=gate.id, target_id=yard.id)
+    world.routes[15] = Route(id=15, source_id=market.id, target_id=gate.id)
+    session = GameSession(world)
+
+    result = session.execute(rinn.id, "move", {"destination_id": market.id})
+
+    path = (hall.id, yard.id, gate.id, market.id)
+    assert result.ok and isinstance(result.data, Movement)
+    assert result.data.path == path
+    assert session.game.state.location_of(pouch.id) == market
+    assert session.game.state.placements[pack.id] == world.placements[pack.id]
+    assert session.game.state.ownership == world.ownership
+    assert session.game.state.location_of(ner.id) == hall
+    assert len(result.changes) == 1
+
+    saved = RunFile.from_session(session).model_dump_json().encode()
+    current, log, trace = read_run(saved)
+    assert trace and trace[0].path == path
+    assert current == session.game.state == log.replay(1)
+    assert log.replay(0) == world
+
+    denied = session.execute(rinn.id, "move", {"destination_id": hall.id})
+    assert not denied.ok and not denied.changes
+    assert session.trace[-1].path is None
+    assert session.game.state == current
+    assert session.log.events == log.events
+
+
+def test_route_choice(world: WorldState) -> None:
+    lane = Location(id=10, name="Переулок", kind="street", description="За домом")
+    pier = Location(id=11, name="Причал", kind="pier", description="У реки")
+    world.locations.update({lane.id: lane, pier.id: pier})
+    paths = [
+        Route(id=12, source_id=hall.id, target_id=lane.id),
+        Route(id=13, source_id=lane.id, target_id=pier.id),
+        door,
+        Route(id=14, source_id=yard.id, target_id=pier.id),
+    ]
+    world.routes = {route.id: route for route in paths}
+    assert world.path_between(hall.id, pier.id) == (hall.id, yard.id, pier.id)
+
+    world.routes[15] = Route(id=15, source_id=hall.id, target_id=pier.id)
+    assert world.path_between(hall.id, pier.id) == (hall.id, pier.id)
+
+
+def test_no_move_within_room(world: WorldState) -> None:
+    session = GameSession(world)
+    assert not session.execute(rinn.id, "move", {"destination_id": hall.id}).ok
+    assert session.game.state == world
+    assert not session.log.events
+
+
+def test_talk_to_one_or_more_actors(world: WorldState) -> None:
+    yan = Actor(id=10, name="Ян")
+    world.actors[yan.id] = yan
+    world.place(yan.id, hall.id)
+    session = GameSession(world)
+
+    for listeners in ([ner.id], [ner.id, yan.id]):
+        args = {"target_ids": listeners, "text": "Где переправа?"}
+        result = session.execute(rinn.id, "talk", args)
+        assert result.ok and not result.changes
+        assert result.data == Speech(
+            speaker_id=rinn.id, target_ids=tuple(listeners), text="Где переправа?"
+        )
+        assert session.trace[-1].arguments == args
+        assert session.trace[-1].event_id is None
+
+    assert session.game.state == world
+    assert not session.log.events
+
+
+def test_talk_rejects_unavailable_listener(world: WorldState) -> None:
+    yan = Actor(id=10, name="Ян")
+    world.actors[yan.id] = yan
+    world.place(yan.id, yard.id)
+    session = GameSession(world)
+    args = {"target_ids": [ner.id, yan.id], "text": "Вы меня слышите?"}
+
+    denied = session.execute(rinn.id, "talk", args)
+
+    assert not denied.ok and denied.data is None
+    assert session.trace[-1].reason == denied.reason
+    assert session.game.state == world
+    assert not session.log.events
+
+
+def test_invalid_speech(game: Game) -> None:
+    assert not game.talk(rinn.id, [lute.id], "Привет").ok
+    assert not game.talk(rinn.id, [rinn.id], "Привет").ok
+    assert not game.talk(rinn.id, [ner.id, ner.id], "Привет").ok
+    assert not game.talk(rinn.id, [ner.id], "  ").ok
+
+
+def test_unimplemented_actions(world: WorldState) -> None:
+    session = GameSession(world)
+    use = session.execute(rinn.id, "use", {"item_id": lute.id})
+    interact = session.execute(rinn.id, "interact", {"target_id": ner.id})
+
+    for result in (use, interact):
+        assert not result.ok and result.reason and "пока" in result.reason
+    assert len(session.trace) == 2
+    assert session.game.state == world
+    assert not session.log.events
+
+
 def test_trace_and_events(world: WorldState) -> None:
     session = GameSession(world)
     scene = session.execute(ner.id, "inspect")
-    assert scene.ok and scene.data and yard.id in scene.data.exits
+    assert scene.ok and isinstance(scene.data, Inspection)
+    assert yard.id in scene.data.exits
     assert session.execute(ner.id, "move", {"destination_id": yard.id}).ok
     before = session.game.state.model_copy(deep=True)
     arguments = {"destination_id": hall.id}
@@ -318,9 +432,11 @@ def test_tavern_commands_reproduce_run() -> None:
     session = GameSession(run.initial)
     assert run.trace
     for step in run.trace:
-        session.execute(step.actor_id, step.action, step.arguments)
+        result = session.execute(step.actor_id, step.action, step.arguments)
+        assert result.ok == step.ok
+        assert session.trace[-1].event_id == step.event_id
 
-    assert RunFile.from_session(session) == run
+    assert session.log.events == run.events
 
 
 def test_replay_rejects_stale_position(world: WorldState) -> None:

@@ -1,5 +1,6 @@
 """Текущее состояние мира и физическое размещение его обитателей и вещей"""
 
+from collections import defaultdict, deque
 from collections.abc import Iterator
 from typing import Self
 
@@ -110,6 +111,30 @@ class WorldState(BaseModel):
     def routes_from(self, location_id: int) -> list[Route]:
         self.get_location(location_id)
         return [r for r in self.routes.values() if r.source_id == location_id]
+
+    def path_between(self, source_id: int, target_id: int) -> tuple[int, ...]:
+        """Минимум переходов по направлению Route, при равенстве по ID локаций"""
+        self.get_location(source_id)
+        self.get_location(target_id)
+        neighbors: dict[int, list[int]] = defaultdict(list)
+        for route in self.routes.values():
+            neighbors[route.source_id].append(route.target_id)
+
+        queue = deque([source_id])
+        previous = {source_id: source_id}
+        while queue:
+            current = queue.popleft()
+            if current == target_id:
+                path = [current]
+                while path[-1] != source_id:
+                    path.append(previous[path[-1]])
+                return tuple(reversed(path))
+
+            for neighbor in sorted(neighbors[current]):
+                if neighbor not in previous and neighbor in self.locations:
+                    previous[neighbor] = current
+                    queue.append(neighbor)
+        raise WorldError("Нет пути до указанной локации")
 
     def allows_access(self, actor_id: int, entity_id: int) -> bool:
         """Право на сам объект без учета пути к нему"""

@@ -17,7 +17,14 @@ from src.engine_v2.world.location_models import Placement, PlacementChange
 from src.ui.run_io import read_run
 
 GRAPH_LIMIT = 32
-ACTION_LABELS = {"inspect": "Осмотр", "move": "Переход", "transfer": "Перенос"}
+ACTION_LABELS = {
+    "inspect": "Осмотр",
+    "move": "Переход",
+    "transfer": "Перенос",
+    "talk": "Реплика",
+    "use": "Использование",
+    "interact": "Взаимодействие",
+}
 
 
 def name(world: WorldState, entity_id: int) -> str:
@@ -83,6 +90,12 @@ def event_text(world: WorldState, event: Event, attempt: Attempt | None) -> str:
     outcome = "Успех" if attempt.ok else "Отказ"
     if attempt.reason:
         outcome += f" · {attempt.reason}"
+    if attempt.path and len(attempt.path) > 2:
+        stops = [
+            name(world, node) if node in world.locations else f"#{node}"
+            for node in attempt.path
+        ]
+        changes.append("Путь: " + " → ".join(stops))
     args = getattr(attempt, "arguments", None)
     arguments = str(args) if args is not None else "не записаны"
     return "\n".join(
